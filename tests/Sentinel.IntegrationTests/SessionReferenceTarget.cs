@@ -22,8 +22,11 @@ internal sealed class SessionReferenceTarget : IDisposable
     private readonly Task _loop;
     private int _logins;
     private int _logouts;
+    private int _globalLogouts;
     internal int Logins => Volatile.Read(ref _logins);
     internal int Logouts => Volatile.Read(ref _logouts);
+    internal int GlobalLogouts => Volatile.Read(ref _globalLogouts);
+    internal int ActiveSessions => _sessions.Count;
     internal string? LastToken { get; private set; }
     internal const string Identity = "private-synthetic-identity-8293";
     internal Uri BaseUri { get; }
@@ -62,9 +65,10 @@ internal sealed class SessionReferenceTarget : IDisposable
             if (input.RootElement.GetProperty("email").GetString() != "fixture@example.invalid" || input.RootElement.GetProperty("password").GetString() != "private-fixture-password")
             { context.Response.StatusCode = 401; return; }
             if (_scenario == "outage" && Logouts > 0) { context.Response.StatusCode = 503; return; }
+            if (_scenario == "global-outage" && GlobalLogouts > 0) { context.Response.StatusCode = 503; return; }
             if (_scenario == "refresh-outage" && _refreshReplayObserved) { context.Response.StatusCode = 503; return; }
             Interlocked.Increment(ref _logins);
-            if (_scenario == "same-token" && LastToken is { } cached)
+            if (_scenario is "same-token" or "global-same-token" && LastToken is { } cached)
             {
                 await Write(JsonSerializer.Serialize(new { data = new { token = cached } }));
                 return;
@@ -139,6 +143,22 @@ internal sealed class SessionReferenceTarget : IDisposable
             Interlocked.Increment(ref _logouts);
             if (_scenario == "logout-denied") { context.Response.StatusCode = 403; return; }
             if (_scenario != "broken") _sessions.TryRemove(session, out _);
+            context.Response.StatusCode = 204;
+            return;
+        }
+        // Logout global: encerra todas as sessões da identidade. Variantes quebradas preservam a outra
+        // sessão ou a própria iniciadora, para provar que o host distingue os dois casos.
+        if (context.Request.Url.AbsolutePath.EndsWith("/logout-all") && context.Request.HttpMethod == "POST")
+        {
+            if (session is null) { context.Response.StatusCode = 401; return; }
+            Interlocked.Increment(ref _globalLogouts);
+            if (_scenario == "global-denied") { context.Response.StatusCode = 403; return; }
+            foreach (var active in _sessions.Keys.ToArray())
+            {
+                if (_scenario == "global-other-survives" && active != session) continue;
+                if (_scenario == "global-initiator-survives" && active == session) continue;
+                _sessions.TryRemove(active, out _);
+            }
             context.Response.StatusCode = 204;
             return;
         }

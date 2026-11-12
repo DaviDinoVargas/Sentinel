@@ -110,6 +110,15 @@ public sealed class PluginRegistry
             return "enumerationCheck exige seleção explícita, modo ativo, identidade primária, oito autenticações, leitura de corpo da identidade e permissão target.auth.enumeration.";
         if (manifest.Spec.Permissions.Contains("target.auth.enumeration", StringComparer.Ordinal) != gateway.EnumerationCheck)
             return "enumerationCheck e target.auth.enumeration devem ser declarados juntos.";
+        if (gateway.GlobalLogoutCheck && (gateway.RefreshCheck || gateway.LogoutCheck || gateway.EnumerationCheck))
+            return "Cada workflow de sessão exige manifesto próprio para evidências e orçamentos independentes.";
+        if (gateway.GlobalLogoutCheck && (manifest.Spec.Activation != "explicit" || manifest.Spec.Mode != "active" ||
+            gateway.Identity != "primary" || !gateway.ArbitraryPaths || gateway.LoginRequests < 3 ||
+            !gateway.Methods.Contains("GET") || !gateway.Methods.Contains("POST") || gateway.BodyBytes < 1 || gateway.WriteRequests < 2 || gateway.MaxRequests < 8 ||
+            !manifest.Spec.Permissions.Contains("target.session.global-logout", StringComparer.Ordinal)))
+            return "globalLogoutCheck exige ativação explícita, modo ativo, identidade primária, GET/POST, leitura de corpo, três autenticações, duas escritas, oito requisições e permissão target.session.global-logout.";
+        if (manifest.Spec.Permissions.Contains("target.session.global-logout", StringComparer.Ordinal) != gateway.GlobalLogoutCheck)
+            return "globalLogoutCheck e target.session.global-logout devem ser declarados juntos.";
         var writes = gateway.Methods.Where(method => GatewayLimits.WriteMethods.Contains(method)).ToArray();
         if (writes.Length > 0)
         {

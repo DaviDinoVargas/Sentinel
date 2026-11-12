@@ -57,6 +57,7 @@ public static class Program
         ["sentinel.lab.jwt-lifecycle"] = () => new JwtLifecycleCheck(),
         ["sentinel.lab.auth-brute"] = () => new AuthBruteForceCheck(),
         ["sentinel.lab.auth-enum"] = () => new AuthEnumerationCheck(),
+        ["sentinel.lab.session-global-logout"] = () => new SessionGlobalLogoutCheck(),
         ["sentinel.lab.injection-probe"] = () => new InjectionProbeCheck(),
     };
 

@@ -28,7 +28,8 @@ public sealed record PluginExecutionRequest(
     string? OpenApiInventoryJson = null,
     LogoutObservation? LogoutObservation = null,
     RefreshObservation? RefreshObservation = null,
-    EnumerationObservation? EnumerationObservation = null);
+    EnumerationObservation? EnumerationObservation = null,
+    GlobalLogoutObservation? GlobalLogoutObservation = null);
 
 public sealed record SessionStepObservation(string Step, int Status, bool? IdentityMatched = null, bool? InvalidGrant = null);
 
@@ -60,6 +61,14 @@ public sealed record RefreshObservation(string Code, bool BaselineVerified = fal
 public sealed record LogoutObservation(string Code, int? AnonymousStatus = null, int? BaselineStatus = null,
     int? LogoutStatus = null, int? ReplayStatus = null, int? ControlStatus = null,
     bool? BaselineIdentity = null, bool? ReplayIdentity = null, bool? ControlIdentity = null, int? CleanupStatus = null);
+
+// AUTH-SES-03 (parcial), subcontrole de logout global: o host abre duas sessões independentes da mesma
+// identidade, encerra todas pela sessão iniciadora e reapresenta os dois Bearers. Só status, booleanos de
+// identidade/independência e etapas cruzam a fronteira — nunca tokens, identidade esperada ou corpos.
+public sealed record GlobalLogoutObservation(string Code, bool AnonymousDenied = false, bool InitiatorVerified = false,
+    bool OtherSessionVerified = false, bool SessionsIndependent = false, int? LogoutStatus = null,
+    int? OtherReplayStatus = null, bool? OtherReplayIdentity = null, int? InitiatorReplayStatus = null, bool? InitiatorReplayIdentity = null,
+    bool FreshControlVerified = false, int? CleanupStatus = null, IReadOnlyList<SessionStepObservation>? Steps = null);
 
 public sealed record HttpRelayRequest(string Kind, Guid RequestId, string Method, string Uri, Dictionary<string, string[]> Headers, bool Anonymous = false, string Persona = "primary", string? BodyBase64 = null, string? ContentType = null);
 public sealed record HttpRelayResponse(string Kind, Guid RequestId, int StatusCode, Dictionary<string, string[]> Headers, string BodyBase64, double ElapsedMs, string? Error);

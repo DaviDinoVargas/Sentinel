@@ -132,6 +132,9 @@ public sealed class PluginManifestGateway
     // controle final. Entrega só observações tipadas (status, contagens, igualdade booleana do campo
     // de erro escalar) — nunca nomes, senhas, tokens, corpos ou fingerprints.
     public bool EnumerationCheck { get; set; }
+    // AUTH-SES-03 (parcial): logout global dirigido pelo host com duas sessões independentes da mesma
+    // identidade e um controle novo; tokens e identidade nunca chegam ao plugin.
+    public bool GlobalLogoutCheck { get; set; }
     public int LoginRequests { get; set; } = 1;
 }
 

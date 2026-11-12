@@ -5,7 +5,10 @@ namespace Sentinel.Execution;
 
 public sealed record JsonLoginConfiguration(string Url, string UsernameField, string PasswordField, string TokenPath,
     string? TenantField = null, string Method = "POST", TargetLogoutConfiguration? Logout = null, TargetRefreshConfiguration? Refresh = null,
-    TargetEnumerationConfiguration? Enumeration = null);
+    TargetEnumerationConfiguration? Enumeration = null, TargetLogoutConfiguration? GlobalLogout = null);
+// Logout (AUTH-SES-01) e logout global (AUTH-SES-03) usam o mesmo formato não sensível: URL POST no
+// escopo, caminho JSON da identidade no recurso protegido e corpo none/empty-json. São contratos
+// separados porque "encerrar esta sessão" e "encerrar todas as sessões" são requisitos distintos.
 public sealed record TargetLogoutConfiguration(string Url, string IdentityPath, string BodyFormat = "none");
 // AUTH-ENUM-01 (parcial): caminhos não sensíveis para verificar a identidade de referência no recurso
 // protegido e para extrair o campo de erro escalar da falha de login, mais a expectativa de uniformidade
@@ -27,18 +30,13 @@ public static class TargetJsonLogin
     {
         if (input is null || input.Configuration is null) throw new ArgumentException("Informe configuração e credenciais do login JSON.");
         var c = input.Configuration;
-        if (c.Logout is { } logout)
-        {
-            if (!Uri.TryCreate(logout.Url, UriKind.Absolute, out var logoutUri) || logout.Url.Length > 2048 ||
-                logoutUri.Scheme != scope.TargetBaseUri.Scheme || logoutUri.UserInfo.Length != 0 ||
-                logoutUri.Query.Length != 0 || logoutUri.Fragment.Length != 0 || logout.BodyFormat is not ("none" or "empty-json") ||
-                !new ScopePolicyEngine().Evaluate([scope], logoutUri, "authenticated-lab", now, true, "POST").IsAllowed ||
-                string.IsNullOrWhiteSpace(logout.IdentityPath) || logout.IdentityPath.Length > 200 || logout.IdentityPath.Split('.').Length > 8 ||
-                logout.IdentityPath.Split('.').Any(p => !ValidField(p)) || string.IsNullOrWhiteSpace(input.ExpectedIdentity) ||
-                input.ExpectedIdentity.Length > 512 || input.ExpectedIdentity.Any(char.IsControl))
-                throw new ArgumentException("Logout exige POST no mesmo escopo, formato none/empty-json, caminho JSON e identidade esperada privada. Configure somente quando o contrato exigir revogação imediata do Bearer.");
-        }
-        else if (c.Refresh is null && c.Enumeration is null && !string.IsNullOrEmpty(input.ExpectedIdentity)) throw new ArgumentException("Identidade esperada exige contrato de sessão ou enumeração.");
+        if (c.Logout is { } logout && !ValidLogout(logout, input, scope, now))
+            throw new ArgumentException("Logout exige POST no mesmo escopo, formato none/empty-json, caminho JSON e identidade esperada privada. Configure somente quando o contrato exigir revogação imediata do Bearer.");
+        if (c.GlobalLogout is { } global && (!ValidLogout(global, input, scope, now) ||
+            c.Logout is { } single && string.Equals(single.Url, global.Url, StringComparison.Ordinal)))
+            throw new ArgumentException("Logout global exige POST próprio no mesmo escopo (distinto do logout da sessão), formato none/empty-json, caminho JSON e identidade esperada privada. Configure somente quando o contrato exigir encerrar todas as sessões da conta.");
+        if (c.Logout is null && c.GlobalLogout is null && c.Refresh is null && c.Enumeration is null && !string.IsNullOrEmpty(input.ExpectedIdentity))
+            throw new ArgumentException("Identidade esperada exige contrato de sessão ou enumeração.");
         if (c.Refresh is { } refresh)
         {
             var paths = new[] { refresh.InitialTokenPath, refresh.IdentityPath, refresh.AccessTokenPath, refresh.RotatedTokenPath, refresh.ErrorPath };
@@ -87,6 +85,14 @@ public static class TargetJsonLogin
             (c.TenantField is null && !string.IsNullOrEmpty(input.Tenant)))
             throw new ArgumentException("Informe usuário, senha e empresa compatíveis com os campos configurados e os limites.");
     }
+    private static bool ValidLogout(TargetLogoutConfiguration logout, JsonLoginInput input, AuthorizedScope scope, DateTimeOffset now) =>
+        Uri.TryCreate(logout.Url, UriKind.Absolute, out var logoutUri) && logout.Url.Length <= 2048 &&
+        logoutUri.Scheme == scope.TargetBaseUri.Scheme && logoutUri.UserInfo.Length == 0 &&
+        logoutUri.Query.Length == 0 && logoutUri.Fragment.Length == 0 && logout.BodyFormat is "none" or "empty-json" &&
+        new ScopePolicyEngine().Evaluate([scope], logoutUri, "authenticated-lab", now, true, "POST").IsAllowed &&
+        !string.IsNullOrWhiteSpace(logout.IdentityPath) && logout.IdentityPath.Length <= 200 && logout.IdentityPath.Split('.').Length <= 8 &&
+        logout.IdentityPath.Split('.').All(ValidField) && !string.IsNullOrWhiteSpace(input.ExpectedIdentity) &&
+        input.ExpectedIdentity.Length <= 512 && !input.ExpectedIdentity.Any(char.IsControl);
     private static bool ValidField(string value) => value.Length is > 0 and <= 64 && value.All(c => char.IsAsciiLetterOrDigit(c) || c == '_');
     internal static byte[] Body(JsonLoginInput input)
     {

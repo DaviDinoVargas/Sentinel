@@ -59,6 +59,29 @@
         } }
       }
     },
+    "globalLogoutObservation": {
+      "type": ["null", "object"], "required": ["code"], "additionalProperties": false,
+      "properties": {
+        "code": { "enum": ["NotConfigured", "AnonymousNotDenied", "IdentityNotVerified", "SecondSessionUnavailable", "SecondSessionNotIndependent", "GlobalLogoutNotAcknowledged", "ReplayUncertain", "FreshControlUnavailable", "FreshControlNotIndependent", "AllSessionsDenied", "SessionStillAccepted", "ConfigurationOrCredentialUnavailable"] },
+        "anonymousDenied": { "type": "boolean" }, "initiatorVerified": { "type": "boolean" },
+        "otherSessionVerified": { "type": "boolean" }, "sessionsIndependent": { "type": "boolean" },
+        "logoutStatus": { "type": ["null", "integer"], "minimum": 0, "maximum": 599 },
+        "otherReplayStatus": { "type": ["null", "integer"], "minimum": 0, "maximum": 599 },
+        "otherReplayIdentity": { "type": ["null", "boolean"] },
+        "initiatorReplayStatus": { "type": ["null", "integer"], "minimum": 0, "maximum": 599 },
+        "initiatorReplayIdentity": { "type": ["null", "boolean"] },
+        "freshControlVerified": { "type": "boolean" },
+        "cleanupStatus": { "type": ["null", "integer"], "minimum": 0, "maximum": 599 },
+        "steps": { "type": ["null", "array"], "maxItems": 16, "items": {
+          "type": "object", "required": ["step", "status"], "additionalProperties": false,
+          "properties": {
+            "step": { "enum": ["anonymous", "initiator-baseline", "other-baseline", "global-logout", "other-replay", "initiator-replay", "fresh-control", "cleanup-logout"] },
+            "status": { "type": "integer", "minimum": 0, "maximum": 599 },
+            "identityMatched": { "type": ["null", "boolean"] }, "invalidGrant": { "type": ["null", "boolean"] }
+          }
+        } }
+      }
+    },
     "enumerationObservation": {
       "type": ["null", "object"], "required": ["code"], "additionalProperties": false,
       "properties": {

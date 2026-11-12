@@ -60,6 +60,7 @@
                 "logoutCheck": { "type": "boolean" },
                 "refreshCheck": { "type": "boolean" },
                 "enumerationCheck": { "type": "boolean" },
+                "globalLogoutCheck": { "type": "boolean" },
                 "loginRequests": { "type": "integer", "minimum": 1, "maximum": 10 }
               }
             }
