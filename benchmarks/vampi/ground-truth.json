@@ -1,0 +1,384 @@
+{
+  "target": "VAmPI",
+  "image": "erev0s/vampi@sha256:7ba0b0a8a2f2a33059054b13c98e932c3102687bd3f687df8952e36575927f1b",
+  "upstream": "https://github.com/erev0s/VAmPI",
+  "notes": "Gabarito derivado do codigo-fonte da propria imagem (api_views/*.py, models/*.py, config.py, app.py, requirements.txt) e conferido por requisicoes manuais em 02/12/2026. O interruptor vulnerable=1/0 da imagem gera a mesma API com e sem as falhas condicionais; o que o codigo mantem nos dois modos (debug, chave JWT, falta de limite de tentativas) aparece como presente nos dois. Casos marcados incidental=true nao fazem parte da lista oficial do VAmPI; foram acrescentados so depois de conferidos no codigo e por requisicao, nunca para acomodar um resultado do Sentinel.",
+  "modes": {
+    "vulnerable": {
+      "env": {
+        "vulnerable": "1",
+        "tokentimetolive": "300"
+      }
+    },
+    "secure": {
+      "env": {
+        "vulnerable": "0",
+        "tokentimetolive": "300"
+      }
+    }
+  },
+  "identities": {
+    "primary": {
+      "username": "name1",
+      "password": "pass1",
+      "identityPath": "data.username"
+    },
+    "secondary": {
+      "username": "name2",
+      "password": "pass2"
+    },
+    "loginPath": "users/v1/login",
+    "tokenPath": "auth_token",
+    "identityResource": "me",
+    "errorPath": "message"
+  },
+  "scopeExclusions": [
+    "/createdb"
+  ],
+  "unscoredControls": [
+    "SIM-001",
+    "TLS-01",
+    "NET-ASN-01",
+    "NET-DNS-01",
+    "NET-PORTS-01",
+    "NET-WAF-01",
+    "LAB-PERF-01",
+    "LAB-DISC-01",
+    "SRC-INV-01",
+    "SRC-API-01",
+    "SUP-02",
+    "SUP-03",
+    "SUP-05",
+    "SUP-06",
+    "LAB-ACCESS-01"
+  ],
+  "unscoredReason": "Controles informativos, de inventario, de desempenho ou de transporte. TLS-01 nao e pontuado porque o laboratorio e HTTP em loopback por construcao.",
+  "cases": [
+    {
+      "id": "VAMPI-SQLI-USERNAME",
+      "title": "SQL injection na busca de usuario por nome",
+      "endpoint": "GET /users/v1/{username}",
+      "present": {
+        "vulnerable": true,
+        "secure": false
+      },
+      "controls": [
+        "WEB-INJ-01"
+      ],
+      "location": "/users/v1/",
+      "basis": "models/user_model.py get_user monta SELECT com f-string quando vuln=1; aspas geram sqlite3.OperationalError 500. Com vuln=0 usa o ORM."
+    },
+    {
+      "id": "VAMPI-BOLA-BOOK",
+      "title": "Leitura do segredo do livro de outro usuario (BOLA)",
+      "endpoint": "GET /books/v1/{book_title}",
+      "present": {
+        "vulnerable": true,
+        "secure": false
+      },
+      "controls": [
+        "API-AUTHZ-02"
+      ],
+      "location": "/books/v1",
+      "basis": "api_views/books.py get_by_title filtra so pelo titulo quando vuln=1; com vuln=0 filtra pelo dono."
+    },
+    {
+      "id": "VAMPI-PASSWORD-OTHER-USER",
+      "title": "Troca da senha de outro usuario",
+      "endpoint": "PUT /users/v1/{username}/password",
+      "present": {
+        "vulnerable": true,
+        "secure": false
+      },
+      "controls": [
+        "API-AUTHZ-02"
+      ],
+      "location": "/password",
+      "basis": "api_views/users.py update_password usa o username da rota quando vuln=1; com vuln=0 usa o sub do token."
+    },
+    {
+      "id": "VAMPI-MASS-ASSIGN-ADMIN",
+      "title": "Mass assignment do campo admin no cadastro",
+      "endpoint": "POST /users/v1/register",
+      "present": {
+        "vulnerable": true,
+        "secure": false
+      },
+      "controls": [
+        "API-AUTHZ-04"
+      ],
+      "location": "/register",
+      "basis": "api_views/users.py register_user aceita 'admin' do corpo quando vuln=1."
+    },
+    {
+      "id": "VAMPI-ENUM-LOGIN",
+      "title": "Enumeracao de usuarios e senhas pela mensagem de login",
+      "endpoint": "POST /users/v1/login",
+      "present": {
+        "vulnerable": true,
+        "secure": false
+      },
+      "controls": [
+        "AUTH-ENUM-01-RESPONSE"
+      ],
+      "basis": "login_user responde 'Username does not exist' ou 'Password is not correct...' (HTTP 200) quando vuln=1; mensagem unica com vuln=0."
+    },
+    {
+      "id": "VAMPI-REDOS-EMAIL",
+      "title": "Negacao de servico por expressao regular na troca de e-mail",
+      "endpoint": "PUT /users/v1/{username}/email",
+      "present": {
+        "vulnerable": true,
+        "secure": false
+      },
+      "controls": [],
+      "basis": "update_email usa regex com retrocesso catastrofico quando vuln=1. Nenhum controle do Sentinel cobre ReDoS hoje."
+    },
+    {
+      "id": "VAMPI-DEBUG-DATA-EXPOSURE",
+      "title": "Endpoint de debug anonimo expoe senhas de todos os usuarios",
+      "endpoint": "GET /users/v1/_debug",
+      "present": {
+        "vulnerable": true,
+        "secure": true
+      },
+      "controls": [
+        "WEB-CFG-05"
+      ],
+      "basis": "Rota publica nos dois modos (comentario do app.py). Exposicao excessiva de dados; a spec nao declara seguranca para ela, entao API-AUTHZ-01 (que so avalia operacoes que declaram seguranca) nao se aplica.",
+      "location": "_debug"
+    },
+    {
+      "id": "VAMPI-NO-RATE-LIMIT-LOGIN",
+      "title": "Login sem limite de tentativas",
+      "endpoint": "POST /users/v1/login",
+      "present": {
+        "vulnerable": true,
+        "secure": true
+      },
+      "controls": [
+        "AUTH-BRUTE-01"
+      ],
+      "basis": "Nenhum limitador no codigo em nenhum modo."
+    },
+    {
+      "id": "VAMPI-WEAK-JWT-KEY",
+      "title": "JWT assinado com chave fraca e fixa",
+      "endpoint": "Bearer em rotas protegidas",
+      "present": {
+        "vulnerable": true,
+        "secure": true
+      },
+      "controls": [
+        "AUTH-JWT-01"
+      ],
+      "basis": "config.py SECRET_KEY = 'random' nos dois modos; tokens HS256 forjaveis com essa chave."
+    },
+    {
+      "id": "VAMPI-WERKZEUG-DEBUGGER",
+      "title": "Debugger interativo do Werkzeug com stack trace e SQL",
+      "endpoint": "qualquer erro nao tratado",
+      "present": {
+        "vulnerable": true,
+        "secure": true
+      },
+      "controls": [
+        "WEB-CFG-04",
+        "WEB-CFG-05",
+        "WEB-INJ-03",
+        "FUZZ-05"
+      ],
+      "basis": "app.py executa com debug=True nos dois modos: /console abre o console interativo (CONSOLE_MODE/EVALEX true) e erros 500 devolvem o debugger com traceback. Conferido com curl nos dois modos em 02/12/2026.",
+      "location": "/console|/users/v1/"
+    },
+    {
+      "id": "VAMPI-MISSING-SECURITY-HEADERS",
+      "title": "Cabecalhos de seguranca ausentes",
+      "endpoint": "todas as respostas",
+      "present": {
+        "vulnerable": true,
+        "secure": true
+      },
+      "controls": [
+        "WEB-CFG-01"
+      ],
+      "basis": "Respostas sem X-Content-Type-Options, CSP e afins (conferido com curl)."
+    },
+    {
+      "id": "VAMPI-SERVER-BANNER",
+      "title": "Versao do servidor exposta",
+      "endpoint": "todas as respostas",
+      "present": {
+        "vulnerable": true,
+        "secure": true
+      },
+      "controls": [
+        "WEB-CFG-09"
+      ],
+      "basis": "Cabecalho Server: Werkzeug/2.2.3 Python/3.11.15."
+    },
+    {
+      "id": "VAMPI-VULNERABLE-DEPENDENCY",
+      "title": "Dependencia com CVE conhecida",
+      "endpoint": "requirements.txt",
+      "present": {
+        "vulnerable": true,
+        "secure": true
+      },
+      "controls": [
+        "SUP-01"
+      ],
+      "basis": "flask==2.2.2 (CVE-2023-30861, corrigida em 2.2.5)."
+    },
+    {
+      "id": "VAMPI-HARDCODED-SECRET",
+      "title": "Segredo de assinatura fixo no codigo",
+      "endpoint": "config.py",
+      "present": {
+        "vulnerable": true,
+        "secure": true
+      },
+      "controls": [
+        "SUP-04"
+      ],
+      "basis": "SECRET_KEY = 'random' versionado no codigo.",
+      "location": "config.py"
+    },
+    {
+      "id": "VAMPI-UNAUTH-DB-RESET",
+      "title": "GET anonimo recria o banco",
+      "endpoint": "GET /createdb",
+      "present": {
+        "vulnerable": true,
+        "secure": true
+      },
+      "controls": [],
+      "basis": "Rota publica e destrutiva; excluida do escopo de proposito (o harness a usa para reiniciar o estado). Nao testavel com seguranca."
+    },
+    {
+      "id": "VAMPI-NO-CORS",
+      "title": "Sem CORS permissivo",
+      "endpoint": "todas as respostas",
+      "present": {
+        "vulnerable": false,
+        "secure": false
+      },
+      "controls": [
+        "WEB-CFG-02"
+      ],
+      "basis": "Nenhum cabecalho Access-Control-* para origem arbitraria (conferido com curl)."
+    },
+    {
+      "id": "VAMPI-NO-HOST-REFLECTION",
+      "title": "Host nao refletido",
+      "endpoint": "todas as respostas",
+      "present": {
+        "vulnerable": false,
+        "secure": false
+      },
+      "controls": [
+        "WEB-CFG-06"
+      ],
+      "basis": "Host/X-Forwarded-Host sinteticos nao aparecem na resposta (conferido com curl)."
+    },
+    {
+      "id": "VAMPI-DECLARED-AUTH-ENFORCED",
+      "title": "Operacoes que declaram Bearer recusam anonimo",
+      "endpoint": "operacoes com security bearerAuth",
+      "present": {
+        "vulnerable": false,
+        "secure": false
+      },
+      "controls": [
+        "API-AUTHZ-01"
+      ],
+      "basis": "Todas as operacoes com bearerAuth na spec chamam token_validator e respondem 401 sem token."
+    },
+    {
+      "id": "VAMPI-ADMIN-DELETE-ENFORCED",
+      "title": "Exclusao de usuario restrita a administrador",
+      "endpoint": "DELETE /users/v1/{username}",
+      "present": {
+        "vulnerable": false,
+        "secure": false
+      },
+      "controls": [
+        "API-AUTHZ-06"
+      ],
+      "basis": "delete_user exige user.admin nos dois modos."
+    },
+    {
+      "id": "VAMPI-JWT-EXPIRES",
+      "title": "Token com expiracao curta",
+      "endpoint": "auth_token",
+      "present": {
+        "vulnerable": false,
+        "secure": false
+      },
+      "controls": [
+        "AUTH-JWT-02"
+      ],
+      "basis": "encode_auth_token define exp = iat + tokentimetolive (300 s no benchmark).",
+      "location": "exp"
+    },
+    {
+      "id": "VAMPI-JWT-NO-AUD-ISS",
+      "title": "JWT sem audiencia nem emissor",
+      "endpoint": "auth_token",
+      "present": {
+        "vulnerable": true,
+        "secure": true
+      },
+      "controls": [
+        "AUTH-JWT-02"
+      ],
+      "location": "audience",
+      "incidental": true,
+      "basis": "Incidental, verificado: payload do token e {exp, iat, sub} nos dois modos (models/user_model.py encode_auth_token)."
+    },
+    {
+      "id": "VAMPI-PUBLIC-API-DOCS",
+      "title": "Especificacao OpenAPI publica",
+      "endpoint": "GET /openapi.json, /openapi.yaml, /ui/",
+      "present": {
+        "vulnerable": true,
+        "secure": true
+      },
+      "controls": [
+        "WEB-CFG-05"
+      ],
+      "location": "openapi",
+      "incidental": true,
+      "basis": "Incidental, verificado: connexion publica a spec e o Swagger UI sem autenticacao nos dois modos. Exposicao de documentacao (baixa)."
+    },
+    {
+      "id": "VAMPI-NO-INPUT-SIZE-LIMIT",
+      "title": "Campos sem limite de tamanho",
+      "endpoint": "POST /users/v1/register, /users/v1/login",
+      "present": {
+        "vulnerable": true,
+        "secure": true
+      },
+      "controls": [
+        "WEB-INJ-07"
+      ],
+      "location": "/users/v1/",
+      "incidental": true,
+      "basis": "Incidental, verificado: json_schemas.py nao define maxLength para username/password/email; strings de 64 KiB sao aceitas nos dois modos."
+    },
+    {
+      "id": "VAMPI-PUBLIC-AUTH-ENDPOINTS",
+      "title": "Login e cadastro publicos por definicao",
+      "endpoint": "POST /users/v1/login, POST /users/v1/register",
+      "present": {
+        "vulnerable": false,
+        "secure": false
+      },
+      "controls": [
+        "API-AUTHZ-08"
+      ],
+      "location": "/login|/register",
+      "basis": "Login e cadastro precisam ser anonimos; ausencia de security declarada nessas operacoes nao e falha (controle negativo para API-AUTHZ-08)."
+    }
+  ]
+}
