@@ -18,7 +18,6 @@ public sealed class ObjectLevelAuthzCheck : IIsolatedCheck
     private const int MaxPairs = 4;
     private const int MaxIds = 6;
     private static readonly Regex ItemPath = new(@"^(?<collection>/.+)/\{[A-Za-z_][A-Za-z0-9_]*\}$", RegexOptions.Compiled);
-    private static readonly Regex SafeId = new("^[A-Za-z0-9_-]{1,64}$", RegexOptions.Compiled);
     private static readonly (string Owner, string Other)[] Directions = [("primary", "secondary"), ("secondary", "primary")];
 
     private sealed record Row(string Item, string Direction, int Owner, int Other, string Outcome);
@@ -38,6 +37,22 @@ public sealed class ObjectLevelAuthzCheck : IIsolatedCheck
         var findings = new List<PluginCheckResult>();
         var notes = new List<string>();
         int denied = 0, skipped = 0, evaluatedDirections = 0;
+        // Uma leitura anônima por objeto (cache entre direções): só GET, sem corpo e sem credencial.
+        var anonymousPrints = new Dictionary<string, string?>(StringComparer.Ordinal);
+        async Task<bool> PublicAsync(string uri, string ownerBody)
+        {
+            if (!anonymousPrints.TryGetValue(uri, out var print))
+            {
+                try
+                {
+                    var reply = await AuthzSupport.SendAsync(client, HttpMethod.Get, uri, "primary", null, ct, anonymous: true);
+                    print = reply.Status is >= 200 and < 300 && reply.Body.Length > 0 && !AuthzSupport.SoftDenied(reply.Body) ? AuthzSupport.Fingerprint(reply.Body) : null;
+                }
+                catch (HttpRequestException) { print = null; }
+                anonymousPrints[uri] = print;
+            }
+            return print is not null && print == AuthzSupport.Fingerprint(ownerBody);
+        }
         foreach (var (collection, template) in pairs)
         foreach (var (owner, other) in Directions)
         {
@@ -48,24 +63,29 @@ public sealed class ObjectLevelAuthzCheck : IIsolatedCheck
             {
                 var list = await AuthzSupport.SendAsync(client, HttpMethod.Get, origin + collection, owner, null, ct);
                 if (list.Status is < 200 or >= 300) { notes.Add($"{template} {direction}: listagem HTTP {list.Status}"); continue; }
-                ids = ExtractIds(list.Body).Take(MaxIds).ToList();
+                ids = ExtractIds(list.Body, template).Take(MaxIds).ToList();
             }
             catch (HttpRequestException) { notes.Add($"{template} {direction}: listagem indisponível"); continue; }
             if (ids.Count == 0) { notes.Add($"{template} {direction}: sem ids reconhecíveis"); continue; }
 
-            int identical = 0, different = 0, refused = 0, unclear = 0;
+            // Listagens compartilhadas trazem objetos de várias contas: 401/403/404 da própria dona significa
+            // "não é dela" (fora da amostra), não falha de medição. Leitura anônima idêntica à da dona significa
+            // recurso público (exposição anônima é API-AUTHZ-01), não acesso entre identidades.
+            int identical = 0, different = 0, refused = 0, unclear = 0, notOwned = 0, publicReads = 0;
             foreach (var id in ids)
             {
                 var uri = origin + collection + "/" + id;
                 try
                 {
                     var own = await AuthzSupport.SendAsync(client, HttpMethod.Get, uri, owner, null, ct);
+                    if (own.Status is 401 or 403 or 404) { notOwned++; rows.Add(new(template, direction, own.Status, -1, "not-owned")); continue; }
                     if (own.Status is < 200 or >= 300) { unclear++; rows.Add(new(template, direction, own.Status, -1, "owner-baseline-failed")); continue; }
                     var cross = await AuthzSupport.SendAsync(client, HttpMethod.Get, uri, other, null, ct);
                     if (cross.Status is 401 or 403 or 404) { refused++; rows.Add(new(template, direction, own.Status, cross.Status, "refused")); }
                     else if (cross.Status is >= 200 and < 300)
                     {
                         if (AuthzSupport.SoftDenied(cross.Body)) { refused++; rows.Add(new(template, direction, own.Status, cross.Status, "soft-denied")); }
+                        else if (await PublicAsync(uri, own.Body)) { publicReads++; rows.Add(new(template, direction, own.Status, cross.Status, "public")); }
                         else if (cross.Body.Length > 0 && AuthzSupport.Fingerprint(cross.Body) == AuthzSupport.Fingerprint(own.Body)) { identical++; rows.Add(new(template, direction, own.Status, cross.Status, own.Truncated || cross.Truncated ? "identical-prefix" : "identical")); }
                         else { different++; rows.Add(new(template, direction, own.Status, cross.Status, "different")); }
                     }
@@ -73,6 +93,8 @@ public sealed class ObjectLevelAuthzCheck : IIsolatedCheck
                 }
                 catch (HttpRequestException) { unclear++; rows.Add(new(template, direction, -1, -1, "transport")); }
             }
+            if (notOwned == ids.Count) { notes.Add($"{template} {direction}: nenhum dos {ids.Count} objetos listados pertence à identidade {Label(owner)}"); continue; }
+            if (publicReads > 0) notes.Add($"{template} {direction}: {publicReads} objeto(s) legível(is) sem credencial (público, fora de API-AUTHZ-02)");
             evaluatedDirections++;
             denied += refused; skipped += unclear;
             if (identical + different > 0)
@@ -90,7 +112,7 @@ public sealed class ObjectLevelAuthzCheck : IIsolatedCheck
             kind = "object-level-authz-v2",
             pairs = pairs.Select(p => p.Template), directionsEvaluated = evaluatedDirections, notes,
             results = rows.Select(r => new { item = r.Item, direction = r.Direction, owner = r.Owner, other = r.Other, outcome = r.Outcome }),
-            limitation = "Até 4 pares coleção/item, 6 IDs por par, nas duas direções, só GET. Compara status e impressão digital do corpo (prefixo de até 256 KiB); não cobre outros papéis, métodos mutáveis, referências em corpo nem coleções aninhadas. IDs e tokens não são persistidos.",
+            limitation = "Até 4 pares coleção/item, 6 IDs por par, nas duas direções, só GET. Objeto que a própria dona não lê (401/403/404) sai da amostra; objeto que um GET anônimo lê igual ao da dona é público e não conta como acesso entre identidades. Compara status e impressão digital do corpo (prefixo de até 256 KiB); não cobre outros papéis, métodos mutáveis, referências em corpo nem coleções aninhadas. IDs e tokens não são persistidos.",
         });
         if (findings.Count > 0)
             return new(request.ContractVersion, PluginExecutionOutcome.Succeeded, findings, [new PluginEvidenceRef(findings[0].Summary, evidence)], []);
@@ -126,24 +148,15 @@ public sealed class ObjectLevelAuthzCheck : IIsolatedCheck
         return result;
     }
 
-    internal static IEnumerable<string> ExtractIds(string body)
+    // Ids da listagem pelo nome do parâmetro do item (/books/v1/{book_title} → campo book_title), com "id" como
+    // alternativa; a lista pode vir em envelope ({"Books":[...]}). Ver PathResolver.ExtractIds.
+    public static IEnumerable<string> ExtractIds(string body, string template = "/{id}") =>
+        PathResolver.ExtractIds(body, ParameterOf(template));
+
+    public static string ParameterOf(string template)
     {
-        JsonDocument json;
-        try { json = JsonDocument.Parse(body); } catch (JsonException) { yield break; }
-        using (json)
-        {
-            var root = json.RootElement;
-            if (root.ValueKind == JsonValueKind.Object)
-                foreach (var name in new[] { "items", "data", "results" })
-                    if (root.TryGetProperty(name, out var inner) && inner.ValueKind == JsonValueKind.Array) { root = inner; break; }
-            if (root.ValueKind != JsonValueKind.Array) yield break;
-            foreach (var element in root.EnumerateArray())
-            {
-                if (element.ValueKind != JsonValueKind.Object || !element.TryGetProperty("id", out var id)) continue;
-                var text = id.ValueKind switch { JsonValueKind.String => id.GetString(), JsonValueKind.Number => id.GetRawText(), _ => null };
-                if (text is not null && SafeId.IsMatch(text)) yield return text;
-            }
-        }
+        var match = Regex.Match(template, @"\{(?<name>[A-Za-z_][A-Za-z0-9_]*)\}$");
+        return match.Success ? match.Groups["name"].Value : "id";
     }
 
     private static PluginExecutionResult Inconclusive(PluginExecutionRequest request, string reason) =>

@@ -218,6 +218,21 @@ public sealed class LabTargetServer : IDisposable
             context.Response.ContentType = "application/json";
             WriteBody(context, q.Contains("OR '1'='1", StringComparison.Ordinal) ? "[{\"id\":1},{\"id\":2},{\"id\":3}]" : "[]"); return;
         }
+        // V59 (padrão do VAmPI): GET /users/{name} por rota. Na variante vulnerável, a condição "OR '1'='1" traz o
+        // primeiro registro (200) e qualquer outro valor inexistente, inclusive "AND '1'='2", responde 404 — a
+        // condição falsa nunca é 2xx. Na segura, só o nome exato existe. Aspa isolada: 500 sem corpo (sem mensagem SQL).
+        if (path.Contains("/inj-rota-", StringComparison.Ordinal) && path.Contains("/users", StringComparison.Ordinal))
+        {
+            var vulnerable = path.Contains("/inj-rota-vuln/", StringComparison.Ordinal);
+            context.Response.ContentType = "application/json";
+            var segments = path.TrimEnd('/').Split('/');
+            if (segments[^1] == "users") { WriteBody(context, "{\"users\":[{\"name\":\"alice\",\"email\":\"a@lab\"},{\"name\":\"bob\",\"email\":\"b@lab\"}]}"); return; }
+            var name = Uri.UnescapeDataString(segments[^1]);
+            if (name is "alice" or "bob" || vulnerable && name.Contains("' OR '1'='1", StringComparison.Ordinal))
+            { WriteBody(context, "{\"name\":\"" + (name == "bob" ? "bob" : "alice") + "\",\"email\":\"lab\"}"); return; }
+            if (vulnerable && name.Count(c => c == '\'') % 2 == 1) { context.Response.StatusCode = 500; context.Response.Close(); return; }
+            context.Response.StatusCode = 404; WriteBody(context, "{\"status\":\"fail\",\"message\":\"User not found\"}"); return;
+        }
         if (path.Contains("/inj-json/", StringComparison.Ordinal) && path.EndsWith("/search", StringComparison.Ordinal))
         {
             context.Response.ContentType = "application/json";

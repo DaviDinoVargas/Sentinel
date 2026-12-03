@@ -2,13 +2,13 @@ apiVersion: sentinel.dev/v1
 kind: PluginManifest
 metadata:
   id: sentinel.lab.jwt-lifecycle
-  version: 1.0.0
-  name: Metadados estruturais do JWT emitido pelo alvo (AUTH-JWT-02)
+  version: 1.1.0
+  name: Metadados estruturais do JWT emitido pelo alvo e chave HMAC previsível (AUTH-JWT-02, AUTH-JWT-01)
 spec:
   type: security-test
   contractVersion: "1.0"
   mode: active
-  controls: [AUTH-JWT-02]
+  controls: [AUTH-JWT-02, AUTH-JWT-01]
   capabilities:
     network: scoped-egress
     sourceRead: false

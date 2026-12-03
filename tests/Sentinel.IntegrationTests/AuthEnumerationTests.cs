@@ -26,6 +26,9 @@ public sealed class AuthEnumerationTests
     [InlineData("duplicate", true, "Evaluated", "Inconclusive")]
     [InlineData("revoked", true, "ConfigurationOrCredentialUnavailable", "Inconclusive")]
     [InlineData("uniform", false, "Evaluated", "Inconclusive")]
+    // V59: recusa em 200 com envelope JSON sem token (padrão do VAmPI) é comparada como falha de login.
+    [InlineData("envelope-differs", true, "Evaluated", "Failed")]
+    [InlineData("envelope-uniform", true, "Evaluated", "Passed")]
     public Task Enumeracao_real_distingue_uniformidade_diferenca_e_interrupcao_sem_exportar_segredos(string scenario, bool uniformity, string code, string state)
         => RunAsync(scenario, uniformity, code, state, false);
 
@@ -89,7 +92,7 @@ public sealed class AuthEnumerationTests
             Assert.True(new PluginSchemaValidator(schemas).ValidateInput(request with { EnumerationObservation = observation }).IsValid);
             var result = await new AuthEnumerationCheck().RunAsync(request with { EnumerationObservation = observation }, default);
             Assert.Equal(state, Assert.Single(result.Checks, c => c.ControlId == "AUTH-ENUM-01-RESPONSE").State);
-            if (scenario is "uniform" or "error-differs" or "status-differs")
+            if (scenario is "uniform" or "error-differs" or "status-differs" or "envelope-differs" or "envelope-uniform")
             {
                 Assert.Equal(2, target.SuccessfulLogins);
                 Assert.Equal(6, target.ProbeAttempts);

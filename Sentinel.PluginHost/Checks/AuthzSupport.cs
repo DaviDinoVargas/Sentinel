@@ -14,10 +14,13 @@ internal static class AuthzSupport
 
     internal sealed record Reply(int Status, string Body, bool Truncated, string? ContentType = null);
 
-    internal static async Task<Reply> SendAsync(HttpClient client, HttpMethod method, string uri, string persona, string? jsonBody, CancellationToken ct)
+    private static readonly HttpRequestOptionsKey<bool> Anonymous = new("sentinel.http.anonymous");
+
+    internal static async Task<Reply> SendAsync(HttpClient client, HttpMethod method, string uri, string persona, string? jsonBody, CancellationToken ct, bool anonymous = false)
     {
         using var message = new HttpRequestMessage(method, uri);
         message.Options.Set(Persona, persona);
+        if (anonymous) message.Options.Set(Anonymous, true);
         if (jsonBody is not null) message.Content = new StringContent(jsonBody, Encoding.UTF8, "application/json");
         using var response = await client.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, ct);
         var body = await ScopedHttp.ReadPrefixAsync(response, ct);

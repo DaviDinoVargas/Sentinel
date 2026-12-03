@@ -16,7 +16,9 @@ internal static class OpenApiInventoryReader
         Func<AuditEvidence, CancellationToken, Task<VerifiedEvidenceArtifact>> read, InventoryAssemblyLimits limits, CancellationToken ct)
     {
         InventoryAssemblyResult Rejected(string issue) => new(null, false, 0, 0, 0, 0, [issue]);
-        if (audit.State != AuditState.Completed || audit.DataOrigin != expectedOrigin || !DataOrigins.Valid(expectedOrigin))
+        // V59: auditoria de fonte Interrompida por OUTRO plugin (ex.: Trivy fora do prazo) ainda serve, desde que o produtor
+        // tenha concluído (SRC-API-01 Informational, abaixo) e as partes estejam íntegras e completas.
+        if (audit.State is not (AuditState.Completed or AuditState.Interrupted) || audit.DataOrigin != expectedOrigin || !DataOrigins.Valid(expectedOrigin))
             return Rejected("audit-origin-or-state-mismatch");
         if (payload is not { Action: "source-analysis", Source: { } source } || payload.AuditId != audit.Id ||
             payload.ProjectId != audit.ProjectId || payload.ScopeId != audit.ScopeId ||

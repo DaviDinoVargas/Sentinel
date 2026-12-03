@@ -131,7 +131,7 @@ public sealed class ExecutionCoordinator(IDbContextFactory<SentinelDbContext> fa
             return new RequestPermit(false, Math.Max(1, (int)Math.Ceiling((budget.NextRequestAtUtc.Value - now).TotalMilliseconds)));
         // Cap each plugin to its approved small HTTP budget, including malformed children.
         var kind = login ? "LoginGranted" : "RequestGranted";
-        var maxRequests = login ? Math.Clamp(loginBudget, 1, 10) : Math.Clamp(requestBudget, 1, GatewayLimits.MaxRequests);
+        var maxRequests = login ? Math.Clamp(loginBudget, 1, GatewayLimits.MaxLoginRequests) : Math.Clamp(requestBudget, 1, GatewayLimits.MaxRequests);
         if (login && !loginAllowed) return new RequestPermit(false);
         var count = db.ExecutionEvents.Count(row => row.AuditId == lease.AuditId && row.Kind == kind && row.Detail == execution.CurrentPluginId);
         if (count >= maxRequests) return new RequestPermit(false);
@@ -269,6 +269,16 @@ public sealed class ExecutionCoordinator(IDbContextFactory<SentinelDbContext> fa
             FinishRow(db, execution, audit, now, AuditState.Failed, reason);
         return true;
     });
+
+    // V59: plugins que estouraram prazo/falharam nesta auditoria e foram seguidos pelos demais. Lido do histórico
+    // completo (não da prévia de 100 eventos), para que uma retomada após queda não conclua como Completed.
+    public IReadOnlyList<string> FailedPlugins(Guid auditId)
+    {
+        using var db = factory.CreateDbContext();
+        return db.ExecutionEvents.AsNoTracking().Where(item => item.AuditId == auditId && item.Kind == "PluginFailedContinuing")
+            .OrderBy(item => item.Id).Select(item => item.Detail).ToArray()
+            .Select(detail => detail.Split(" · ")[0]).Distinct().ToArray();
+    }
 
     public ExecutionSnapshot? Snapshot(Guid auditId)
     {

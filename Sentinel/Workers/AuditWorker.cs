@@ -62,6 +62,7 @@ public sealed class AuditWorker(
         {
             var target = new Uri(payload.TargetUrl);
             var completed = coordinator.Snapshot(payload.AuditId)!.CompletedPlugins;
+            var pluginFailures = coordinator.FailedPlugins(payload.AuditId).ToList();
             var authenticated = payload.Action == "authenticated-lab";
             var source = payload.Action == "source-analysis";
             if (source && (payload.Source is null || !runtime.Container)) { coordinator.Finish(lease, AuditState.Blocked, "Análise de fontes exige snapshot persistido e sandbox Docker."); return; }
@@ -120,7 +121,7 @@ public sealed class AuditWorker(
                     {
                         executionCts.Token.ThrowIfCancellationRequested();
                         var candidates = await store.FindEvidenceAuditsAsync(payload.ProjectId, existing.DataOrigin,
-                            OpenApiInventoryReader.PluginId, cursor, 32, executionCts.Token);
+                            OpenApiInventoryReader.PluginId, cursor, 32, executionCts.Token, includeInterrupted: true);
                         if (candidates.Count == 0) break;
                         foreach (var candidate in candidates)
                         {
@@ -154,6 +155,8 @@ public sealed class AuditWorker(
                     request = request with { EnumerationObservation = await gatewaySession!.EvaluateEnumerationAsync(executionCts.Token) };
                 if (manifest.Spec.Capabilities.Gateway.GlobalLogoutCheck)
                     request = request with { GlobalLogoutObservation = await gatewaySession!.EvaluateGlobalLogoutAsync(executionCts.Token) };
+                if (manifest.Spec.Capabilities.Gateway.AccountLockoutCheck)
+                    request = request with { AccountLockoutObservation = await gatewaySession!.EvaluateAccountLockoutAsync(executionCts.Token) };
                 childStopped = false;
                 stage = "sandbox";
                 var result = await runner.RunAsync(manifest, request, executionCts.Token, async token =>
@@ -179,10 +182,21 @@ public sealed class AuditWorker(
                 foreach (var item in result.Evidence) evidence.Add(await artifacts.SaveAsync(payload.AuditId, payload.ProjectId, target, manifest, item, executionCts.Token));
                 stage = "checkpoint";
                 if (!coordinator.Checkpoint(lease, manifest.Metadata.Id, controls, evidence)) return;
-                if (result.Outcome is PluginExecutionOutcome.TimedOut or PluginExecutionOutcome.Cancelled or PluginExecutionOutcome.Failed)
+                // O acesso autenticado é pré-condição da carga autenticada: sem ele, nada mais roda.
+                if (result.Outcome is PluginExecutionOutcome.Cancelled ||
+                    result.Outcome is PluginExecutionOutcome.TimedOut or PluginExecutionOutcome.Failed && manifest.Metadata.Id == "sentinel.lab.authenticated-access")
                 {
                     coordinator.Finish(lease, AuditState.Interrupted, $"Plugin {manifest.Metadata.Id}: {result.Outcome}. Resultados parciais preservados; nenhuma aprovação inferida.");
                     return;
+                }
+                // V59: prazo estourado ou falha de UM plugin não cega os demais (no benchmark, o Trivy lento derrubava o
+                // inventário OpenAPI e com ele todo o teste ativo). Os seguintes rodam; a auditoria termina Interrompida
+                // com a lista de falhas, e nada do plugin que falhou vira aprovação.
+                if (result.Outcome is PluginExecutionOutcome.TimedOut or PluginExecutionOutcome.Failed)
+                {
+                    pluginFailures.Add(manifest.Metadata.Id);
+                    coordinator.Trail(lease, "PluginFailedContinuing", $"{manifest.Metadata.Id} · Resultado {result.Outcome}; resultados parciais preservados e plugins seguintes executados de forma independente. Nenhuma aprovação inferida deste plugin.");
+                    continue;
                 }
                 if (authenticated && manifest.Metadata.Id == "sentinel.lab.authenticated-access" && !result.Checks.Any(check => check.State == "Passed"))
                 {
@@ -190,7 +204,9 @@ public sealed class AuditWorker(
                     return;
                 }
             }
-            coordinator.Finish(lease, AuditState.Completed);
+            if (pluginFailures.Count > 0)
+                coordinator.Finish(lease, AuditState.Interrupted, $"Plugin(s) sem conclusão: {string.Join("; ", pluginFailures)}. Demais plugins executados; resultados parciais preservados; nenhuma aprovação inferida dos que falharam.");
+            else coordinator.Finish(lease, AuditState.Completed);
         }
         catch (OperationCanceledException)
         {

@@ -2,7 +2,7 @@ apiVersion: sentinel.dev/v1
 kind: PluginManifest
 metadata:
   id: sentinel.lab.object-level-authz
-  version: 1.0.1
+  version: 1.0.2
   name: Autorização em nível de objeto com duas identidades (API-AUTHZ-02)
 spec:
   type: security-test
@@ -19,7 +19,7 @@ spec:
       loginRequests: 2
       arbitraryPaths: true
       bodyBytes: 131072
-      maxRequests: 120
+      maxRequests: 140
   resources:
     timeoutSeconds: 60
     memoryMiB: 128

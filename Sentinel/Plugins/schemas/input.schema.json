@@ -82,6 +82,22 @@
         } }
       }
     },
+    "accountLockoutObservation": {
+      "type": ["null", "object"], "required": ["code"], "additionalProperties": false,
+      "properties": {
+        "code": { "enum": ["NotConfigured", "ReferenceUnverified", "ThrottleObserved", "NoThrottleObserved", "ControlRejected", "Stopped", "ConfigurationOrCredentialUnavailable"] },
+        "referenceVerified": { "type": "boolean" },
+        "plannedAttempts": { "type": "integer", "minimum": 0, "maximum": 200 },
+        "failedAttempts": { "type": "integer", "minimum": 0, "maximum": 200 },
+        "throttleAttempt": { "type": ["null", "integer"], "minimum": 1, "maximum": 200 },
+        "throttleStatus": { "type": ["null", "integer"], "minimum": 0, "maximum": 599 },
+        "retryAfterObserved": { "type": "boolean" },
+        "controlAccepted": { "type": ["null", "boolean"] }, "controlIdentity": { "type": ["null", "boolean"] },
+        "elapsedSeconds": { "type": ["null", "number"], "minimum": 0 },
+        "stopReason": { "type": ["null", "string"], "maxLength": 64 },
+        "distinctFailureStatuses": { "type": ["null", "array"], "maxItems": 32, "items": { "type": "integer", "minimum": 0, "maximum": 599 } }
+      }
+    },
     "enumerationObservation": {
       "type": ["null", "object"], "required": ["code"], "additionalProperties": false,
       "properties": {

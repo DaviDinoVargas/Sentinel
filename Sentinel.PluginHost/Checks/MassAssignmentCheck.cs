@@ -33,7 +33,14 @@ public sealed class MassAssignmentCheck : IIsolatedCheck
             return PluginExecutionResult.Failed(request.ContractVersion, "Mass assignment exige auditoria autenticada de laboratório com gateway.");
 
         using var catalog = ContractBodies.Catalog.Load(request.OpenApiInventoryJson);
-        var candidates = catalog.Pick(WriteMethods, MaxOperations);
+        // V59: nunca escreve em operação que troca credencial (senha, segredo, MFA, chave de API) nem em login/token/
+        // logout: no benchmark, PUT /users/{u}/password trocou a senha da própria conta de laboratório e cegou os plugins
+        // seguintes. Em PUT/PATCH (recurso existente), campos de credencial também saem do corpo. Cadastro continua.
+        var all = catalog.Pick(WriteMethods, int.MaxValue);
+        var skipped = all.Where(AltersCredentials).Select(op => op.Method + " " + op.Path).ToArray();
+        var candidates = all.Where(op => !AltersCredentials(op))
+            .Select(op => op.Method == "POST" ? op : op with { Fields = op.Fields.Where(field => !CredentialField(ContractBodies.Name(field))).ToArray() })
+            .Where(op => op.Fields.Length > 0).Take(MaxOperations).ToList();
         if (candidates.Count == 0)
             return Inconclusive(request, "Sem inventário OpenAPI do projeto com operação POST/PUT/PATCH de corpo JSON e campos declarados; nada a verificar.");
 
@@ -89,7 +96,7 @@ public sealed class MassAssignmentCheck : IIsolatedCheck
 
         var evidence = JsonSerializer.Serialize(new
         {
-            kind = "mass-assignment-v1", operations = rows, candidates = candidates.Count, bound, rejected, ignoredWithObservation = clean, notObservable = unobservable, baselineRejected = baselineFailed, deniedByGateway = denied,
+            kind = "mass-assignment-v1", operations = rows, candidates = candidates.Count, skippedCredentialOperations = skipped, bound, rejected, ignoredWithObservation = clean, notObservable = unobservable, baselineRejected = baselineFailed, deniedByGateway = denied,
             limitation = "Até 4 operações POST/PUT/PATCH de corpo JSON (parâmetros de caminho resolvidos por enum, GET da coleção ou criação; id sintético só como último recurso); campos extras de uma lista fixa de nomes privilegiados; a vinculação é provada pela diferença de resposta (ou leitura via Location). Não cobre corpo aninhado profundo, multipart, GraphQL nem recursos sem observação. Dados enviados são sintéticos.",
         });
         if (bound == 0)
@@ -106,6 +113,24 @@ public sealed class MassAssignmentCheck : IIsolatedCheck
         }
         return new(request.ContractVersion, PluginExecutionOutcome.Succeeded, checks, [new PluginEvidenceRef(checks[0].Summary, evidence)], []);
     }
+
+    private static readonly HashSet<string> CredentialSegments = new(StringComparer.Ordinal)
+    {
+        "password", "passwords", "passwd", "pwd", "credential", "credentials", "secret", "secrets", "mfa", "otp", "totp", "2fa", "apikey", "apikeys", "pin",
+        "login", "signin", "logon", "logout", "signout", "authenticate", "token", "tokens", "oauth", "oauth2", "refresh", "refreshtoken", "session", "sessions",
+    };
+    private static readonly HashSet<string> CredentialFieldNames = new(StringComparer.Ordinal)
+    {
+        "password", "passwd", "pwd", "pass", "newpassword", "oldpassword", "currentpassword", "confirmpassword", "passwordconfirmation", "passwordconfirm",
+        "secret", "clientsecret", "apikey", "apisecret", "privatekey", "pin", "otp", "totp", "mfasecret",
+    };
+    private static string Normalized(string text) => new string(text.Where(char.IsLetterOrDigit).ToArray()).ToLowerInvariant();
+    public static bool CredentialField(string name) => CredentialFieldNames.Contains(Normalized(name));
+    private static bool AltersCredentials(ContractBodies.Operation operation) => AltersCredentials(operation.Path);
+    public static bool AltersCredentials(string path)
+        => path.Split('/', StringSplitOptions.RemoveEmptyEntries).Where(segment => !segment.StartsWith('{')).Select(Normalized)
+            .Any(segment => CredentialSegments.Contains(segment) || CredentialFragments.Any(segment.Contains));
+    private static readonly string[] CredentialFragments = ["password", "passwd", "credential", "secret", "apikey"];
 
     private static string Synthesize(JsonElement[] fields, List<Extra> extras)
     {

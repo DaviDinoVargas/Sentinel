@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Sentinel.Contracts;
 
 namespace Sentinel.PluginHost.Checks;
@@ -13,6 +14,21 @@ public sealed class ApiAuthDeclaredCheck : IIsolatedCheck
     private static readonly string[] Mutating = ["POST", "PUT", "PATCH", "DELETE"];
     private static readonly string[] Undeclared = ["Unspecified", "AnonymousDeclared", "AnonymousAlternative", "Unknown"];
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
+    // Operações públicas por função: autenticar, cadastrar-se, renovar sessão ou recuperar a senha não podem
+    // exigir credencial prévia. Só POST, e só quando o ÚLTIMO segmento literal do caminho nomeia a função
+    // (/users/v1/login, /auth/token, /password/forgot); PUT/PATCH/DELETE e trocas de senha autenticadas
+    // (/users/{id}/password) continuam avaliados.
+    private static readonly Regex PublicByFunction = new(
+        @"\A(?:log-?in|sign-?in|log-?on|authenticate|auth|token|oauth2?|register|registration|sign-?up|refresh|refresh-?token|forgot|forgot-?password|reset-?password|recover-?password|password-?reset|password-?recovery|verify-?email|confirm-?email)\z",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    public static bool IsPublicByFunction(string method, string path)
+    {
+        if (method != "POST") return false;
+        var literal = path.Split('/', StringSplitOptions.RemoveEmptyEntries).LastOrDefault(segment => !segment.StartsWith('{'));
+        var last = path.Split('/', StringSplitOptions.RemoveEmptyEntries).LastOrDefault();
+        return literal is not null && literal == last && PublicByFunction.IsMatch(literal);
+    }
 
     public async Task<PluginExecutionResult> RunAsync(PluginExecutionRequest request, CancellationToken ct)
     {
@@ -28,7 +44,8 @@ public sealed class ApiAuthDeclaredCheck : IIsolatedCheck
         }
 
         var truncated = operations.Count < total || inputs.Count < candidateCount;
-        var exposed = operations.Where(o => Mutating.Contains(o.Method) && Undeclared.Contains(o.Security)).ToArray();
+        var publicByFunction = operations.Where(o => Mutating.Contains(o.Method) && Undeclared.Contains(o.Security) && IsPublicByFunction(o.Method, o.Path)).ToArray();
+        var exposed = operations.Where(o => Mutating.Contains(o.Method) && Undeclared.Contains(o.Security) && !IsPublicByFunction(o.Method, o.Path)).ToArray();
         var mutating = operations.Count(o => Mutating.Contains(o.Method));
         var checks = new List<PluginCheckResult>();
         if (exposed.Length > 0)
@@ -43,14 +60,15 @@ public sealed class ApiAuthDeclaredCheck : IIsolatedCheck
         else if (truncated)
             checks.Add(new PluginCheckResult(ControlId, "Inconclusive", $"Nenhuma operação mutável sem segurança entre as {operations.Count} avaliadas, mas o inventário foi truncado ({total} declaradas ou arquivos não lidos); resultado parcial.", "NotAssessed", "Info"));
         else
-            checks.Add(new PluginCheckResult(ControlId, "Passed", $"Todas as {mutating} operação(ões) mutáveis declaram requisito de segurança ({operations.Count} operações no total).", "Confirmed-by-inspection", "Info"));
+            checks.Add(new PluginCheckResult(ControlId, "Passed", $"Todas as {mutating - publicByFunction.Length} operação(ões) mutáveis fora de login/cadastro/recuperação declaram requisito de segurança ({operations.Count} operações no total; {publicByFunction.Length} pública(s) por função).", "Confirmed-by-inspection", "Info"));
 
         var evidence = JsonSerializer.Serialize(new
         {
             kind = "api-auth-declared-v1", operations = operations.Count, mutating, declaredTotal = total,
             mutatingWithoutSecurity = exposed.Take(100).Select(o => new { method = o.Method, path = o.Path, security = o.Security }),
             exposedTotal = exposed.Length, truncated,
-            limitation = "Contrato OpenAPI/Swagger declarado no código; não verifica o comportamento do alvo nem se a exigência declarada é aplicada. Operações de leitura sem segurança não reprovam (podem ser públicas por desenho).",
+            publicByFunction = publicByFunction.Take(50).Select(o => new { method = o.Method, path = o.Path }),
+            limitation = "Contrato OpenAPI/Swagger declarado no código; não verifica o comportamento do alvo nem se a exigência declarada é aplicada. Operações de leitura sem segurança não reprovam (podem ser públicas por desenho), nem POST cujo último segmento nomeia login, cadastro, renovação de sessão ou recuperação de senha (públicas por função; a avaliação delas é AUTH-*).",
         }, Json);
         return new(request.ContractVersion, PluginExecutionOutcome.Succeeded, checks, [new PluginEvidenceRef(checks[0].Summary, evidence)], []);
     }

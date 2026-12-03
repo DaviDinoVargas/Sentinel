@@ -15,7 +15,8 @@ verificadores e provam que o código faz o que o autor pretendia; o benchmark pr
   `-AssistOpenApi` envia também a spec como `openapi.yml`, para separar "não achou a spec" de "não detecta".
   Resultados em `.local/benchmark/results/<data>-asis|-assisted` (fora do Git e fora do disco C:).
 - Cada modo roda: análise de fontes, auditoria passiva, ativa na rota protegida, ativa no login (com
-  `auth-brute`) e autenticada com duas identidades (com `auth-enum`). O banco do VAmPI é recriado antes de cada
+  `auth-brute`) e autenticada com duas identidades (com `auth-enum` e `auth-lockout`; a credencial primária
+  declara os contratos `Enumeration` e `Lockout`, este com 30 tentativas na conta `name1` do próprio VAmPI). O banco do VAmPI é recriado antes de cada
   auditoria; `/createdb` fica fora do escopo porque é destrutivo.
 - Repontuar sem tocar no alvo: `SENTINEL_BENCHMARK_RESCORE=<pasta>` com o filtro `Repontuar`.
 

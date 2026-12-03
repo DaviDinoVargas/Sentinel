@@ -42,7 +42,19 @@ public sealed class SourceSecretsCheck : IIsolatedCheck
         if (process.ExitCode == 42 && normalized.Count == 0 || process.ExitCode == 0 && normalized.Count != 0) throw new InvalidDataException("Estado do scanner divergiu do relatório.");
         var groups = normalized.GroupBy(c => new { c.File, c.Rule }).OrderBy(g => g.Key.File, StringComparer.Ordinal).ThenBy(g => g.Key.Rule).ToArray();
         var selected = groups.Take(16).Select(g => new { file = g.Key.File, rule = g.Key.Rule, lines = g.Select(c => c.Line).Distinct().Order().Take(10).ToArray(), count = g.Count() }).ToArray();
-        var checks = selected.Select(g => new PluginCheckResult("SUP-04", "Failed", $"Padrão potencial de segredo: regra {g.rule}, arquivo {g.file[..Math.Min(g.file.Length,120)]}, {g.count} ocorrência(s). Valor omitido; validade/uso da credencial não testados.", "Hypothesis", "High", g.file, g.rule)).ToList();
+        // V59: candidato em documentação, contrato de API, coleção de requisições, exemplo ou fixture de teste
+        // continua reportado (pode ser real), mas como Low: o padrão costuma ser o token/chave de exemplo da
+        // própria documentação. Código e configuração seguem High.
+        var contracts = selected.Length == 0 ? new HashSet<string>() : SourceOpenApiCheck.FindCandidates("/source")
+            .Select(path => Path.GetRelativePath("/source", path).Replace('\\', '/')).ToHashSet(StringComparer.Ordinal);
+        var checks = selected.Select(g =>
+        {
+            var documentation = IsDocumentation(g.file, contracts);
+            return new PluginCheckResult("SUP-04", "Failed",
+                $"Padrão potencial de segredo: regra {g.rule}, arquivo {g.file[..Math.Min(g.file.Length,120)]}, {g.count} ocorrência(s). Valor omitido; validade/uso da credencial não testados."
+                + (documentation ? " Arquivo de documentação/contrato/exemplo/teste: provável valor de exemplo; confirme se não é credencial em uso." : ""),
+                "Hypothesis", documentation ? "Low" : "High", g.file, g.rule);
+        }).ToList();
         if (groups.Length == 0) checks.Add(new("SUP-04", "Informational", "Nenhum padrão de segredo reportado no recorte de arquivos. Não comprova ausência de segredos e não encerra achados anteriores.", "NotAssessed", "Info"));
         if (groups.Length > selected.Length) checks.Add(new("SUP-04", "Inconclusive", "Relatório limitado a 16 grupos de arquivo/regra; existem outros candidatos não exportados.", "NotAssessed", "Info"));
         var details = JsonSerializer.Serialize(new { kind = "source-secrets-v1", tool = "gitleaks", toolVersion = "8.30.1", sourceSha256 = request.SourceSha256,
@@ -52,4 +64,11 @@ public sealed class SourceSecretsCheck : IIsolatedCheck
             [new("Candidatos a segredos com regra/localização; valores e trechos descartados.", details)], []);
     }
     private sealed record SecretCandidate(string File, string Rule, int Line);
+
+    private static readonly Regex DocumentationPath = new(
+        @"(?:^|/)(?:docs?|documentation|examples?|samples?|tests?|__tests__|spec|specs|fixtures?|testdata|openapi_specs|postman)/|\.(?:md|markdown|rst|adoc|txt)$|\.postman_collection\.json$|(?:^|/)README[^/]*$",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    public static bool IsDocumentation(string file, IReadOnlySet<string> contracts) =>
+        contracts.Contains(file) || DocumentationPath.IsMatch(file);
 }

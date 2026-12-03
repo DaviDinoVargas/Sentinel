@@ -33,6 +33,52 @@ public sealed class SourceOpenApiCheck : IIsolatedCheck
             || name.EndsWith(".openapi.json", StringComparison.OrdinalIgnoreCase) || name.EndsWith(".openapi.yaml", StringComparison.OrdinalIgnoreCase)
             || name.EndsWith(".openapi.yml", StringComparison.OrdinalIgnoreCase) || name.EndsWith(".swagger.json", StringComparison.OrdinalIgnoreCase);
     }
+
+    // Contratos com nome livre (openapi3.yml, api-v2.yaml, spec/public.json): reconhecidos pelo conteúdo.
+    // Só JSON/YAML; diretórios de dependências e controle de versão ficam fora para não varrer milhares de
+    // package.json. Lê apenas o começo do arquivo e exige a chave raiz "openapi"/"swagger" com versão.
+    private static readonly string[] StructuredExtensions = [".json", ".yaml", ".yml"];
+    private static readonly HashSet<string> SkippedDirectories = new(StringComparer.OrdinalIgnoreCase)
+        { "node_modules", ".git", "vendor", "bower_components", ".venv", "venv", "site-packages", "__pycache__", "bin", "obj" };
+    private static readonly Regex RootVersionKey = new(
+        @"(?m)^(?:openapi|swagger)\s*:\s*['""]?[23]\.\d|\A\s*\{[\s\S]{0,4000}?""(?:openapi|swagger)""\s*:\s*""[23]\.\d",
+        RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(200));
+    public const int SniffBytes = 4096;
+
+    public static bool LooksLikeContract(string head)
+    {
+        try { return RootVersionKey.IsMatch(head); }
+        catch (RegexMatchTimeoutException) { return false; }
+    }
+
+    private static bool InSkippedDirectory(string root, string file) =>
+        Path.GetRelativePath(root, file).Split('/', '\\').SkipLast(1).Any(SkippedDirectories.Contains);
+
+    private static bool SniffContract(string file)
+    {
+        if (!StructuredExtensions.Contains(Path.GetExtension(file), StringComparer.OrdinalIgnoreCase)) return false;
+        try
+        {
+            var info = new FileInfo(file);
+            if (info.Length == 0 || info.Length > SourceArchivePolicy.MaximumFileBytes) return false;
+            using var stream = info.OpenRead();
+            var buffer = new byte[(int)Math.Min(SniffBytes, info.Length)];
+            var read = stream.ReadAtLeast(buffer, buffer.Length, throwOnEndOfStream: false);
+            return LooksLikeContract(System.Text.Encoding.UTF8.GetString(buffer, 0, read).TrimStart('﻿'));
+        }
+        catch (IOException) { return false; }
+        catch (UnauthorizedAccessException) { return false; }
+    }
+
+    // Nomes convencionais primeiro (ordem estável), depois os reconhecidos por conteúdo.
+    public static string[] FindCandidates(string root)
+    {
+        var files = Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories)
+            .Where(file => !InSkippedDirectory(root, file)).Order(StringComparer.Ordinal).ToArray();
+        var named = files.Where(IsCandidate).ToArray();
+        var sniffed = files.Where(file => !IsCandidate(file) && SniffContract(file));
+        return named.Concat(sniffed).ToArray();
+    }
     public static bool SafePath(string? path) => path is { Length: > 0 and <= 300 } && !path.StartsWith("//", StringComparison.Ordinal)
         && Regex.IsMatch(path, @"\A/(?:[A-Za-z0-9._~!$&'()+,;=:@/-]|\{[A-Za-z_][A-Za-z0-9_]*\})*\z")
         && !path.Split('/').Any(segment => segment is "." or "..");
@@ -47,7 +93,7 @@ public sealed class SourceOpenApiCheck : IIsolatedCheck
 
     public static async Task<(List<(string File, string Content)> Inputs, int CandidateCount)> ReadInputsAsync(string root, CancellationToken ct)
     {
-        var candidates = Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories).Where(IsCandidate).Order(StringComparer.Ordinal).ToArray();
+        var candidates = FindCandidates(root);
         var inputs = new List<(string File, string Content)>();
         var bytes = 0L;
         foreach (var file in candidates.Take(20))
@@ -93,7 +139,7 @@ public sealed class SourceOpenApiCheck : IIsolatedCheck
         var uniqueDiagnostics = diagnostics.Distinct().Take(5).ToArray();
         var limitations = new[] {
             "Inventário declarado em OpenAPI 3.0/3.1 e Swagger 2.0 (JSON ou YAML), não descoberta completa nem validação do contrato/servidor. Até 20 arquivos, 8 MiB e 10.000 operações exportadas no inventário completo (v2); o recorte v1 mostra até 60.",
-            "Somente openapi/swagger.{json,yaml,yml} e *.openapi.{json,yaml,yml}. OpenAPI 3.2, callbacks/webhooks e rotas extraídas do código não são avaliados.",
+            "Nomes convencionais (openapi/swagger.{json,yaml,yml}, *.openapi.*) e qualquer JSON/YAML cujo início declare a chave raiz openapi/swagger com versão 2.x/3.x; node_modules, vendor, .git e ambientes virtuais ficam fora. OpenAPI 3.2, callbacks/webhooks e rotas extraídas do código não são avaliados.",
             "$ref locais (#/...) são resolvidos com limite de profundidade; $ref externo nunca é buscado. Nenhuma URL de servers é utilizada. Descrições, exemplos, valores padrão, credenciais e respostas não são exportados; do corpo saem só nomes, tipos, formatos, obrigatoriedade e até 8 valores curtos de enum por campo.",
             "Caminhos ASCII até 300 caracteres; URLs absolutas, query/fragmento, percent-encoding e segmentos . ou .. são recusados. Templates permanecem sem valores concretos.",
             "Segurança é requisito declarado, não verificação de autenticação. Zero operações não aprova o alvo; não há requisições ou autorização implícita do conteúdo descoberto."

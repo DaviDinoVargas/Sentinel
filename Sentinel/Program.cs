@@ -16,6 +16,7 @@ builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen();
 builder.Services.AddSingleton<TimeProvider>(TimeProvider.System);
 var keyDirectory = Path.GetFullPath(builder.Configuration["TargetCredentials:KeyDirectory"] ?? "../.local/target-keys", builder.Environment.ContentRootPath);
+Sentinel.Execution.JwtWeakKey.Configure(builder.Configuration["JwtWeakKeys:WordlistPath"], builder.Configuration.GetValue("JwtWeakKeys:MaxCandidates", 5_000_000));
 var protection = builder.Services.AddDataProtection().SetApplicationName("Sentinel.TargetCredentials").PersistKeysToFileSystem(new DirectoryInfo(keyDirectory));
 if (builder.Configuration["TargetCredentials:ProtectionCertificateThumbprint"] is { Length: > 0 } certificate) protection.ProtectKeysWithCertificate(certificate);
 else if (OperatingSystem.IsWindows()) protection.ProtectKeysWithDpapi();

@@ -63,6 +63,32 @@ public sealed class InjectionProbeTests
         Assert.Equal("Medium", finding.Severity);
     }
 
+    // V59: SQLi booleana em parâmetro de ROTA em que a condição falsa responde 404 (igual a um valor inexistente)
+    // e a verdadeira traz registro — o caso do VAmPI. Exige percent-encoding aceito pela política (aspa %27) e a
+    // tríade com controle; a variante parametrizada não sinaliza.
+    [Theory]
+    [InlineData("inj-rota-vuln", true)]
+    [InlineData("inj-rota-safe", false)]
+    public async Task Sqli_booleana_em_rota_com_falso_404_usa_controle_inexistente(string scenario, bool signal)
+    {
+        var spec = """
+            {"openapi":"3.0.3","info":{"title":"rota","version":"1"},"paths":{
+              "/aplicacao/__S__/users":{"get":{"responses":{"200":{"description":"ok"}}}},
+              "/aplicacao/__S__/users/{name}":{"get":{"parameters":[{"name":"name","in":"path","required":true,"schema":{"type":"string"}}],"responses":{"200":{"description":"ok"}}}}
+            }}
+            """.Replace("__S__", scenario, StringComparison.Ordinal);
+        var audit = await RunAsync(spec, scenario + "/users");
+        var sql = audit.Controls.Where(c => c.ControlId == "WEB-INJ-01").ToArray();
+        if (signal)
+        {
+            var finding = Assert.Single(sql, c => c.State == "Failed");
+            Assert.StartsWith("webinj01:boolean-control:", finding.SourceRuleId);
+            Assert.Equal("Inferred", finding.Confidence); Assert.Equal("Medium", finding.Severity);
+        }
+        else Assert.All(sql, c => Assert.Equal("Inconclusive", c.State));
+        Assert.DoesNotContain(audit.Controls, c => c.ControlId == "WEB-INJ-01" && c.Summary.Contains("incompleta", StringComparison.Ordinal) && c.Summary.StartsWith("0 sondagens", StringComparison.Ordinal));
+    }
+
     [Fact]
     public async Task Xss_refletido_sem_escapar_reprova_com_marcador_unico()
     {

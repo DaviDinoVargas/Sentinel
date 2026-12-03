@@ -287,13 +287,13 @@ public sealed class PostgresSentinelStore : ISentinelStore
     }
 
     public async Task<IReadOnlyList<EvidenceAuditCandidate>> FindEvidenceAuditsAsync(Guid projectId, string dataOrigin, string producerPluginId,
-        EvidenceAuditCandidate? before, int pageSize, CancellationToken cancellationToken, string? targetUrl = null, DateTimeOffset? createdBeforeUtc = null)
+        EvidenceAuditCandidate? before, int pageSize, CancellationToken cancellationToken, string? targetUrl = null, DateTimeOffset? createdBeforeUtc = null, bool includeInterrupted = false)
     {
         if (!DataOrigins.Valid(dataOrigin) || string.IsNullOrWhiteSpace(producerPluginId) || pageSize is < 1 or > 100)
             throw new ArgumentException("Origem, produtor e tamanho de página válidos são obrigatórios.");
         await using var db = await _dbContextFactory.CreateDbContextAsync(cancellationToken);
         var producer = System.Text.Json.JsonSerializer.Serialize(new { SourcePluginId = producerPluginId });
-        var query = db.Audits.AsNoTracking().Where(audit => audit.ProjectId == projectId && audit.DataOrigin == dataOrigin && audit.State == "Completed" &&
+        var query = db.Audits.AsNoTracking().Where(audit => audit.ProjectId == projectId && audit.DataOrigin == dataOrigin && (audit.State == "Completed" || includeInterrupted && audit.State == "Interrupted") &&
             audit.Evidence.Any(evidence => evidence.ArtifactMetadataJson != null && EF.Functions.JsonContains(evidence.ArtifactMetadataJson, producer)));
         if (targetUrl is not null) query = query.Where(audit => audit.TargetUrl == targetUrl);
         if (createdBeforeUtc is not null) query = query.Where(audit => audit.CreatedAtUtc < createdBeforeUtc);

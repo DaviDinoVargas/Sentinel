@@ -34,6 +34,48 @@ public sealed class ScopeRulesTests
         Assert.Equal("ApprovalRequired", policy.Evaluate([broad with { Environment = "production" }], publicUri, "simulated", Now).Disposition);
         Assert.False(policy.Evaluate([broad], new Uri("http://localhost:8080/api/%2fprivate"), "simulated", Now).IsAllowed);
     }
+    // V59: sondas de rota mandam caracteres codificados (aspa %27, espaço %20, < %3C). Aceitos só quando não
+    // codificam estrutura; exclusão e prefixo de escopo comparam o caminho DECODIFICADO.
+    [Theory]
+    [InlineData("/api/users/name1%27", true)]
+    [InlineData("/api/users/x%27%20OR%20%271%27=%271", true)]
+    [InlineData("/api/users/%3Csentinel%3E", true)]
+    [InlineData("/api/users/%C3%A9", true)]
+    [InlineData("/api/%2fprivate", false)]
+    [InlineData("/api/%2Fprivate", false)]
+    [InlineData("/api/%2e%2e/admin", false)]
+    [InlineData("/api/%5cprivate", false)]
+    [InlineData("/api/%25252f", false)]
+    [InlineData("/api/%00", false)]
+    [InlineData("/api/%0a", false)]
+    [InlineData("/api/%3f", false)]
+    [InlineData("/api/%23", false)]
+    [InlineData("/api/%zz", false)]
+    [InlineData("/api/%2", false)]
+    [InlineData("/api/%FF", false)]
+    [InlineData("/api/private%2Fitem", false)]
+    [InlineData("/api/privat%65/item", false)]
+    [InlineData("/api/created%62", false)]
+    public void Percent_encoding_em_requisicao_so_quando_nao_codifica_estrutura(string path, bool allowed)
+    {
+        var policy = new ScopePolicyEngine();
+        var scope = Scope(new ScopeRules(null, ["GET"], ["simulated"], ["/api/private", "/api/createdb"]));
+        Assert.Equal(allowed, policy.Evaluate([scope], new Uri("http://localhost:8080" + path), "simulated", Now).IsAllowed);
+    }
+
+    [Fact]
+    public void Caminho_decodificado_respeita_prefixo_do_escopo()
+    {
+        var policy = new ScopePolicyEngine();
+        var scope = Scope(new ScopeRules(null, ["GET"], ["simulated"], []));
+        Assert.Equal("/api/x", ScopeRules.DecodedRequestPath("/ap%69/x"));
+        // O Uri do .NET já canonicaliza %2e e remove o segmento antes da política; na string crua, ponto codificado é recusado.
+        Assert.Null(ScopeRules.DecodedRequestPath("/api/users/%2e"));
+        Assert.Null(ScopeRules.DecodedRequestPath("/api/%2e%2e/admin"));
+        Assert.Null(ScopeRules.DecodedRequestPath("/api/%FF"));
+        Assert.False(policy.Evaluate([scope], new Uri("http://localhost:8080/other%27"), "simulated", Now).IsAllowed);
+    }
+
     [Fact]
     public void Configuracao_recusa_campos_desconhecidos_e_exclusao_fora_da_base()
     {

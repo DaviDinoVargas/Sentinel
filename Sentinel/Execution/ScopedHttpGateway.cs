@@ -151,7 +151,7 @@ public sealed partial class ScopedHttpGateway(ISentinelStore store, ScopePolicyE
             try { return Convert.TryFromBase64String(call.BodyBase64, buffer, out var written) && written <= limit; }
             finally
             {
-                if (gateway.LogoutCheck || gateway.RefreshCheck || gateway.EnumerationCheck || gateway.GlobalLogoutCheck) System.Security.Cryptography.CryptographicOperations.ZeroMemory(buffer);
+                if (gateway.LogoutCheck || gateway.RefreshCheck || gateway.EnumerationCheck || gateway.GlobalLogoutCheck || gateway.AccountLockoutCheck) System.Security.Cryptography.CryptographicOperations.ZeroMemory(buffer);
             }
         }
 
@@ -179,6 +179,9 @@ public sealed partial class ScopedHttpGateway(ISentinelStore store, ScopePolicyE
             if (call.Anonymous && (_request.Action != "authenticated-lab" ||
                 !(_manifest.Metadata.Id == "sentinel.lab.authenticated-access" && uri == _baseline ||
                   (_manifest.Spec.Capabilities.Gateway.LogoutCheck || _manifest.Spec.Capabilities.Gateway.RefreshCheck || _manifest.Spec.Capabilities.Gateway.GlobalLogoutCheck) && uri == _target && call.Method == "GET" ||
+                  // V59: plugins de duas identidades podem fazer GET anônimo (sem corpo, sem credencial) para
+                  // separar recurso público de acesso entre identidades. Nunca escrita, nunca com credencial.
+                  _manifest.Spec.Capabilities.Gateway.Identity == "dual" && call.Method == "GET" && string.IsNullOrEmpty(call.BodyBase64) ||
                   hostRefresh && _manifest.Spec.Capabilities.Gateway.RefreshCheck && call.Method == "POST"))) return false;
             return call.Headers.All(header => AllowedHeaders.Contains(header.Key) && header.Value is { Length: > 0 and <= 2 } &&
                 header.Value.All(value => value is not null && value.Length <= Math.Min(_manifest.Spec.Capabilities.Gateway.RequestHeaderValueLength, GatewayLimits.MaxRequestHeaderValueLength) && !value.Any(char.IsControl)));
@@ -294,7 +297,7 @@ public sealed partial class ScopedHttpGateway(ISentinelStore store, ScopePolicyE
                     headers["X-Sentinel-Body-Truncated"] = [truncated ? "true" : "false"];
                     if (response.Content.Headers.ContentLength is { } declared) headers["X-Sentinel-Content-Length"] = [declared.ToString()];
                 }
-                if (limits.LogoutCheck || limits.RefreshCheck || limits.EnumerationCheck || limits.GlobalLogoutCheck)
+                if (limits.LogoutCheck || limits.RefreshCheck || limits.EnumerationCheck || limits.GlobalLogoutCheck || limits.AccountLockoutCheck)
                 {
                     try
                     {
@@ -324,7 +327,7 @@ public sealed partial class ScopedHttpGateway(ISentinelStore store, ScopePolicyE
             }
             finally
             {
-                if (privateRequestBody is not null && (_manifest.Spec.Capabilities.Gateway.LogoutCheck || _manifest.Spec.Capabilities.Gateway.RefreshCheck || _manifest.Spec.Capabilities.Gateway.EnumerationCheck || _manifest.Spec.Capabilities.Gateway.GlobalLogoutCheck))
+                if (privateRequestBody is not null && (_manifest.Spec.Capabilities.Gateway.LogoutCheck || _manifest.Spec.Capabilities.Gateway.RefreshCheck || _manifest.Spec.Capabilities.Gateway.EnumerationCheck || _manifest.Spec.Capabilities.Gateway.GlobalLogoutCheck || _manifest.Spec.Capabilities.Gateway.AccountLockoutCheck))
                     System.Security.Cryptography.CryptographicOperations.ZeroMemory(privateRequestBody);
                 _concurrency.Release();
             }

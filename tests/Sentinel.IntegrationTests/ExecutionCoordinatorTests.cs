@@ -95,6 +95,25 @@ public sealed class ExecutionCoordinatorTests : IDisposable
         Assert.Equal(2, _coordinator.Snapshot(id)!.Attempts);
     }
 
+    // V59: o worker segue para os demais plugins quando um estoura o prazo; a lista de falhas vem do histórico
+    // completo, para que a retomada por outro worker após queda ainda termine Interrompida, não Completed.
+    [Fact]
+    public void Plugins_com_falha_seguida_sobrevivem_a_troca_de_worker()
+    {
+        var id = Queued("http://localhost:21291/"); var old = _coordinator.TryAcquire(id, "lost-worker")!;
+        _coordinator.BeginPlugin(old, "sentinel.source.dependencies", DateTimeOffset.UtcNow.AddSeconds(10));
+        _coordinator.Checkpoint(old, "sentinel.source.dependencies", [], []);
+        _coordinator.Trail(old, "PluginFailedContinuing", "sentinel.source.dependencies · Resultado TimedOut; resultados parciais preservados.");
+        _coordinator.Trail(old, "PluginDiagnostic", "sentinel.source.secrets · Diagnóstico do host: fixture.");
+        for (var index = 0; index < 120; index++) _coordinator.Trail(old, "Fixture", $"evento {index}");
+        Expire(id);
+        _coordinator.Reconcile();
+        var current = _coordinator.TryAcquire(id, "new-worker")!;
+        Assert.NotNull(current);
+        Assert.Equal(["sentinel.source.dependencies"], _coordinator.FailedPlugins(id));
+        Assert.Empty(_coordinator.FailedPlugins(Queued("http://localhost:21292/")));
+    }
+
     [Fact]
     public void Queda_durante_plugin_preserva_reserva_ate_deadline_e_nao_repete_efeitos_incertos()
     {

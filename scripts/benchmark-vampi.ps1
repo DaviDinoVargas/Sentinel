@@ -1,4 +1,4 @@
-param(
+﻿param(
     [switch]$StopTargets,
     [switch]$AssistOpenApi,
     [string]$Output = ''
@@ -44,8 +44,10 @@ foreach ($mode in $modes) {
 }
 foreach ($mode in $modes) {
     $ready = $false
-    for ($i = 0; $i -lt 30 -and -not $ready; $i++) {
-        try { $ready = (Invoke-WebRequest -UseBasicParsing -TimeoutSec 3 "http://127.0.0.1:$($mode.Port)/createdb").StatusCode -eq 200 } catch { Start-Sleep -Milliseconds 500 }
+    # O SQLite do VAmPI pode ficar "database is locked" logo após subir (createdb responde 500 por alguns
+    # segundos); espera até 2 minutos antes de desistir.
+    for ($i = 0; $i -lt 120 -and -not $ready; $i++) {
+        try { $ready = (Invoke-WebRequest -UseBasicParsing -TimeoutSec 3 "http://127.0.0.1:$($mode.Port)/createdb").StatusCode -eq 200 } catch { Start-Sleep -Seconds 1 }
     }
     if (-not $ready) { throw "VAmPI $($mode.Name) não respondeu em http://127.0.0.1:$($mode.Port)/." }
 }

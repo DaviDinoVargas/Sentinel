@@ -2,7 +2,7 @@ apiVersion: sentinel.dev/v1
 kind: PluginManifest
 metadata:
   id: sentinel.lab.mass-assignment
-  version: 1.0.0
+  version: 1.0.1
   name: Mass assignment — propriedades privilegiadas não declaradas (API-AUTHZ-04)
 spec:
   type: security-test

@@ -1,0 +1,30 @@
+apiVersion: sentinel.dev/v1
+kind: PluginManifest
+metadata:
+  id: sentinel.lab.auth-lockout
+  version: 1.0.0
+  name: "Bloqueio e limitação de tentativas na conta de laboratório (AUTH-BRUTE-01)"
+spec:
+  type: security-test
+  contractVersion: "1.0"
+  mode: active
+  activation: explicit
+  controls: [AUTH-BRUTE-01]
+  capabilities:
+    network: scoped-egress
+    sourceRead: false
+    artifactWrite: false
+    gateway:
+      identity: primary
+      accountLockoutCheck: true
+      loginRequests: 32
+      bodyBytes: 32768
+      maxRequests: 4
+      methods: [GET]
+  resources:
+    timeoutSeconds: 180
+    memoryMiB: 128
+  permissions: [target.http.authenticated-lab, target.auth.account-lockout]
+  execution:
+    isolation: container
+  riskClass: medium

@@ -16,7 +16,7 @@ public sealed class LabProfileTests(SentinelApiFactory factory) : IClassFixture<
     {
         var (project, url) = await Target("protegido");
         var audit = await Execute(project.Id, url, "lab-active", true);
-        Assert.Equal(AuditState.Completed, audit.State); Assert.Equal(11, audit.Controls.Count);
+        Assert.Equal(AuditState.Completed, audit.State); Assert.Equal(12, audit.Controls.Count); // V59: + API-DATA-01
         Assert.DoesNotContain(audit.Controls, control => control.ControlId == "SIM-001");
         Assert.DoesNotContain(audit.Controls, control => control.ControlId == "AUTH-BRUTE-01");
         Assert.Equal("Passed", Assert.Single(audit.Controls, control => control.ControlId == "LAB-AUTH-01").State);

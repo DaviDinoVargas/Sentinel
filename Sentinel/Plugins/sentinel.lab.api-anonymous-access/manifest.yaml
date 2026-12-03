@@ -2,13 +2,13 @@ apiVersion: sentinel.dev/v1
 kind: PluginManifest
 metadata:
   id: sentinel.lab.api-anonymous-access
-  version: 1.0.0
-  name: Acesso anônimo a operações que declaram segurança (API-AUTHZ-01)
+  version: 1.1.0
+  name: Acesso anônimo a operações que declaram segurança e credenciais expostas a anônimo (API-AUTHZ-01, API-DATA-01)
 spec:
   type: security-test
   contractVersion: "1.0"
   mode: active
-  controls: [API-AUTHZ-01]
+  controls: [API-AUTHZ-01, API-DATA-01]
   capabilities:
     network: scoped-egress
     sourceRead: false
@@ -16,8 +16,10 @@ spec:
     openApiRead: true
     gateway:
       arbitraryPaths: true
+      bodyBytes: 65536
+      maxRequests: 16
   resources:
-    timeoutSeconds: 18
+    timeoutSeconds: 30
     memoryMiB: 128
   permissions: [project.openapi.read, target.http.lab-active]
   execution:

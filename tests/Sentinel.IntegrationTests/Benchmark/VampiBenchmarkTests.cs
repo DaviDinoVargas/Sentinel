@@ -77,7 +77,8 @@ public sealed class VampiBenchmarkTests
         await File.WriteAllTextAsync(Path.Combine(folder, "score.md"), BenchmarkScorer.Markdown(truth, scores, Directory.GetCreationTimeUtc(folder), variant + ", repontuado"));
     }
 
-    private sealed record AuditRun(string Label, string Action, string TargetUrl, string State, string? PolicyReason, AuditControlResult[] Controls);
+    // Events: histórico completo de execução (gateway, recusas, diagnósticos), para triagem de "não avaliado".
+    private sealed record AuditRun(string Label, string Action, string TargetUrl, string State, string? PolicyReason, AuditControlResult[] Controls, string[]? Events = null, Dictionary<string, string>? Evidence = null);
 
     private static async Task<List<AuditRun>> RunModeAsync(SentinelApiFactory host, HttpClient client, string mode, Uri baseUri, string sourceRoot, bool assisted)
     {
@@ -108,7 +109,7 @@ public sealed class VampiBenchmarkTests
         var login = new Uri(baseUri, "users/v1/login").AbsoluteUri;
         var primary = await Post<TargetCredentialInfo>(client, $"/api/v1/projects/{project.Id}/target-credentials", new CreateTargetCredential(scope.Id,
             "Benchmark name1", "Reader", "Synthetic", "", DateTimeOffset.UtcNow.AddMinutes(85), "JsonLogin",
-            new JsonLoginInput(new(login, "username", "password", "auth_token", Enumeration: new("data.username", "message")),
+            new JsonLoginInput(new(login, "username", "password", "auth_token", Enumeration: new("data.username", "message"), Lockout: new("data.username")),
                 "name1", "pass1", ExpectedIdentity: "name1", ComparisonUsername: "sentinel-benchmark-nonexistent", SyntheticPassword: "Sentinel-Benchmark-Invalid-1")));
         var secondary = await Post<TargetCredentialInfo>(client, $"/api/v1/projects/{project.Id}/target-credentials", new CreateTargetCredential(scope.Id,
             "Benchmark name2", "Reader", "Synthetic", "", DateTimeOffset.UtcNow.AddMinutes(85), "JsonLogin",
@@ -126,7 +127,7 @@ public sealed class VampiBenchmarkTests
         await Run("passive-root", "simulated", "");
         await Run("active-protected", "lab-active", "me");
         await Run("active-login", "lab-active", "users/v1/login", extra: ["sentinel.lab.auth-brute"]);
-        await Run("authenticated", "authenticated-lab", "me", primary.Id, secondary.Id, ["sentinel.lab.auth-enum"]);
+        await Run("authenticated", "authenticated-lab", "me", primary.Id, secondary.Id, ["sentinel.lab.auth-enum", "sentinel.lab.auth-lockout"]);
         return runs;
     }
 
@@ -175,6 +176,25 @@ public sealed class VampiBenchmarkTests
             audit = (await client.GetFromJsonAsync<Audit>($"/api/v1/audits/{audit.Id}", Json))!;
         }
         Assert.True(AuditStates.IsTerminal(audit.State), $"{label}: auditoria não terminou ({audit.State}).");
-        return new(label, action, audit.TargetUri.AbsoluteUri, audit.State.ToString(), audit.PolicyReason, audit.Controls.ToArray());
+        var events = new List<string>();
+        string? before = null;
+        do
+        {
+            Renew();
+            var page = (await client.GetFromJsonAsync<ExecutionEventsPage>($"/api/v1/audits/{audit.Id}/execution/events?pageSize=100" + (before is null ? "" : $"&beforeId={before}"), Json))!;
+            events.AddRange(page.Items.Select(item => $"{item.AtUtc:HH:mm:ss.fff} {item.Kind} {item.Detail}"));
+            before = page.NextBeforeId;
+        } while (before is not null && events.Count < 5000);
+        events.Reverse();
+        // Evidência verificada de cada plugin (recortada), exceto o inventário OpenAPI, que é grande e já está no snapshot.
+        var evidence = new Dictionary<string, string>();
+        foreach (var item in audit.Evidence.Where(item => item.Artifact is not null && item.Artifact.SourcePluginId != "sentinel.source.openapi"))
+        {
+            Renew();
+            var response = await client.GetAsync($"/api/v1/audits/{audit.Id}/evidence/{item.Id}/artifact");
+            var text = response.IsSuccessStatusCode ? await response.Content.ReadAsStringAsync() : $"HTTP {(int)response.StatusCode}";
+            evidence[$"{item.Artifact!.SourcePluginId}#{evidence.Count}"] = text.Length > 32768 ? text[..32768] + "…" : text;
+        }
+        return new(label, action, audit.TargetUri.AbsoluteUri, audit.State.ToString(), audit.PolicyReason, audit.Controls.ToArray(), events.ToArray(), evidence);
     }
 }

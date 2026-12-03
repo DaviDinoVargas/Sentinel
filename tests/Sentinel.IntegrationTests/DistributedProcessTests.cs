@@ -105,7 +105,7 @@ public sealed class DistributedProcessTests
         Assert.Equal(cancelled.GrantedRequests, cancelledAgain.GrantedRequests);
         var completed = await WaitAudit(second.Client, queued.Id, audit => AuditStates.IsTerminal(audit.State), 150);
         Assert.Equal(AuditState.Completed, completed.State);
-        Assert.Equal(11, completed.Controls.Count);
+        Assert.Equal(12, completed.Controls.Count); // V59: api-anonymous-access também emite API-DATA-01
         var evidence = completed.Evidence.First(item => item.Artifact is not null);
         var artifactPath = $"/api/v1/audits/{completed.Id}/evidence/{evidence.Id}/artifact";
         var artifactFirst = await Read<Sentinel.Evidence.VerifiedEvidenceArtifact>(first.Client, artifactPath);

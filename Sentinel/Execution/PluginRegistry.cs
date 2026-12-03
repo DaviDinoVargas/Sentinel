@@ -119,6 +119,16 @@ public sealed class PluginRegistry
             return "globalLogoutCheck exige ativação explícita, modo ativo, identidade primária, GET/POST, leitura de corpo, três autenticações, duas escritas, oito requisições e permissão target.session.global-logout.";
         if (manifest.Spec.Permissions.Contains("target.session.global-logout", StringComparer.Ordinal) != gateway.GlobalLogoutCheck)
             return "globalLogoutCheck e target.session.global-logout devem ser declarados juntos.";
+        if (gateway.LoginRequests > GatewayLimits.DefaultMaxLoginRequests && !gateway.AccountLockoutCheck)
+            return $"loginRequests acima de {GatewayLimits.DefaultMaxLoginRequests} só vale para accountLockoutCheck (série de tentativas na conta de laboratório).";
+        if (gateway.AccountLockoutCheck && (gateway.RefreshCheck || gateway.LogoutCheck || gateway.EnumerationCheck || gateway.GlobalLogoutCheck))
+            return "Cada workflow de autenticação exige manifesto próprio para evidências e orçamentos independentes.";
+        if (gateway.AccountLockoutCheck && (manifest.Spec.Activation != "explicit" || manifest.Spec.Mode != "active" ||
+            gateway.Identity != "primary" || gateway.LoginRequests is < 12 or > 202 || gateway.BodyBytes < 1 || gateway.MaxRequests < 3 ||
+            !manifest.Spec.Permissions.Contains("target.auth.account-lockout", StringComparer.Ordinal)))
+            return "accountLockoutCheck exige ativação explícita, modo ativo, identidade primária, de 12 a 202 autenticações (tentativas + referência + controle), leitura de corpo da identidade, três requisições e permissão target.auth.account-lockout.";
+        if (manifest.Spec.Permissions.Contains("target.auth.account-lockout", StringComparer.Ordinal) != gateway.AccountLockoutCheck)
+            return "accountLockoutCheck e target.auth.account-lockout devem ser declarados juntos.";
         var writes = gateway.Methods.Where(method => GatewayLimits.WriteMethods.Contains(method)).ToArray();
         if (writes.Length > 0)
         {

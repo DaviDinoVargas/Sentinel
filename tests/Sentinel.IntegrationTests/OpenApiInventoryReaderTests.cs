@@ -15,7 +15,7 @@ public sealed class OpenApiInventoryReaderTests
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     private static readonly InventoryAssemblyLimits Limits = new(10, 32_768, 100);
     private sealed record Fixture(Audit Audit, OutboxMessagePayload Payload, Dictionary<string, VerifiedEvidenceArtifact> Artifacts);
-    private static Fixture Create(string variant = "complete")
+    private static Fixture Create(string variant = "complete", AuditState state = AuditState.Completed)
     {
         var id = Guid.NewGuid(); var project = Guid.NewGuid(); var scope = Guid.NewGuid(); var now = DateTimeOffset.UtcNow;
         var target = new Uri($"source://{project:N}/catalog");
@@ -44,7 +44,7 @@ public sealed class OpenApiInventoryReaderTests
             artifacts[key] = new("fixture-only", wrapper, variant != "unverified", metadata);
         }
         var controls = new[] { new AuditControlResult("SRC-API-01", variant == "producer-partial" ? "Inconclusive" : "Informational", "Synthetic declared inventory", "Confirmed-by-inspection", PluginId: OpenApiInventoryReader.PluginId) };
-        var audit = new Audit(id, project, scope, target, AuditState.Completed, id.ToString("N"), null, now, controls, evidence,
+        var audit = new Audit(id, project, scope, target, state, id.ToString("N"), null, now, controls, evidence,
             variant == "origin" ? DataOrigins.Synthetic : variant == "unknown" ? DataOrigins.Unknown : DataOrigins.Software);
         if (variant == "binding") payload = payload with { ProjectId = Guid.NewGuid() };
         return new(audit, payload, artifacts);
@@ -83,6 +83,21 @@ public sealed class OpenApiInventoryReaderTests
     {
         var result = await Read(Create(variant));
         Assert.False(result.Complete); Assert.Null(result.Json); Assert.NotEmpty(result.Issues);
+    }
+    // V59: auditoria de fonte Interrompida por OUTRO plugin (ex.: Trivy fora do prazo) ainda entrega o contrato,
+    // desde que o produtor tenha concluído (SRC-API-01 Informational) e as partes estejam íntegras; estados não
+    // terminais ou bloqueados continuam recusados, e produtor parcial em auditoria interrompida também.
+    [Theory]
+    [InlineData(AuditState.Interrupted, "complete", true)]
+    [InlineData(AuditState.Interrupted, "producer-partial", false)]
+    [InlineData(AuditState.Running, "complete", false)]
+    [InlineData(AuditState.Blocked, "complete", false)]
+    [InlineData(AuditState.Failed, "complete", false)]
+    public async Task Auditoria_interrompida_so_entrega_contrato_de_produtor_concluido(AuditState state, string variant, bool complete)
+    {
+        var result = await Read(Create(variant, state));
+        Assert.Equal(complete, result.Complete);
+        if (!complete) Assert.Null(result.Json);
     }
     [Fact]
     public async Task Artefato_indisponivel_nao_e_simplesmente_ignorado_para_juntar_as_partes_restantes()

@@ -29,7 +29,18 @@ public sealed record PluginExecutionRequest(
     LogoutObservation? LogoutObservation = null,
     RefreshObservation? RefreshObservation = null,
     EnumerationObservation? EnumerationObservation = null,
-    GlobalLogoutObservation? GlobalLogoutObservation = null);
+    GlobalLogoutObservation? GlobalLogoutObservation = null,
+    AccountLockoutObservation? AccountLockoutObservation = null);
+
+// AUTH-BRUTE-01 (conta real de laboratório): o host tenta N logins com senha aleatória errada para o
+// usuário configurado e depois o login real. Só cruzam a fronteira contagens, status, tempo decorrido e
+// booleanos — nunca o usuário, as senhas, tokens, corpos ou a identidade esperada.
+//   Code: NotConfigured | ReferenceUnverified | ThrottleObserved | NoThrottleObserved | ControlRejected |
+//         Stopped | ConfigurationOrCredentialUnavailable
+public sealed record AccountLockoutObservation(string Code, bool ReferenceVerified = false, int PlannedAttempts = 0,
+    int FailedAttempts = 0, int? ThrottleAttempt = null, int? ThrottleStatus = null, bool RetryAfterObserved = false,
+    bool? ControlAccepted = null, bool? ControlIdentity = null, double? ElapsedSeconds = null, string? StopReason = null,
+    IReadOnlyList<int>? DistinctFailureStatuses = null);
 
 public sealed record SessionStepObservation(string Step, int Status, bool? IdentityMatched = null, bool? InvalidGrant = null);
 

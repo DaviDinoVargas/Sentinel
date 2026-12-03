@@ -73,6 +73,10 @@ public static class GatewayLimits
     public const int MaxHeaderValueLength = 4_096;
     public const int MaxHeaderBytes = 32_768;
     public const int MaxRequests = 200;
+    // Autenticações por plugin: 10 para todos os fluxos, até 202 só para AUTH-BRUTE-01 na conta de laboratório
+    // (accountLockoutCheck: até 200 tentativas erradas + referência + controle), conferido pelo PluginRegistry.
+    public const int MaxLoginRequests = 202;
+    public const int DefaultMaxLoginRequests = 10;
     // V41: escrita governada. Corpo de requisição e orçamento próprio de requisições mutáveis.
     public const int MaxRequestBodyBytes = 1_048_576;
     public const int MaxWriteRequests = 200;
@@ -135,6 +139,11 @@ public sealed class PluginManifestGateway
     // AUTH-SES-03 (parcial): logout global dirigido pelo host com duas sessões independentes da mesma
     // identidade e um controle novo; tokens e identidade nunca chegam ao plugin.
     public bool GlobalLogoutCheck { get; set; }
+    // AUTH-BRUTE-01 (conta real de laboratório): o host verifica a identidade de referência, envia uma série
+    // de logins com senhas aleatórias erradas para o MESMO usuário configurado, observa bloqueio/limitação
+    // (423/429/Retry-After) e confirma com o login real se a conta seguiu utilizável. Só contagens e status
+    // chegam ao plugin — nunca usuário, senhas, tokens ou corpos.
+    public bool AccountLockoutCheck { get; set; }
     public int LoginRequests { get; set; } = 1;
 }
 

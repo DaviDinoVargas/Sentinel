@@ -133,6 +133,13 @@ public sealed class SourceContainerTests
         Assert.DoesNotContain(canary,JsonSerializer.Serialize(audit));Assert.DoesNotContain(canary.Split('\n')[1],JsonSerializer.Serialize(audit));
         foreach(var evidence in audit.Evidence){var artifact=await client.GetFromJsonAsync<VerifiedEvidenceArtifact>($"/api/v1/audits/{audit.Id}/evidence/{evidence.Id}/artifact");Assert.DoesNotContain(canary.Split('\n')[1],artifact!.Content);}
         var clean=await Run(SourceSnapshotTests.Zip(("hello.cs","class Hello {}")));Assert.Equal(AuditState.Completed,clean.State);Assert.Contains(clean.Controls,c=>c.ControlId=="SUP-04"&&c.State=="Informational");Assert.DoesNotContain(clean.Controls,c=>c.ControlId=="SUP-04"&&c.State=="Passed");
+        // V59: chave de framework fraca em código é High; o mesmo padrão em documentação é Low; leitura de ambiente não reprova.
+        var framework=await Run(SourceSnapshotTests.Zip(("config.py","app.config['SECRET_KEY'] = 'random'\n"),("settings.py","SECRET_KEY = os.environ['SECRET_KEY']\nJWT_SECRET = '${JWT_SECRET}'\n"),("docs/setup.md","JWT_SECRET: \"example-secret\"\n")));
+        Assert.Equal(AuditState.Completed,framework.State);
+        Assert.Contains(framework.Controls,c=>c.ControlId=="SUP-04"&&c.State=="Failed"&&c.Location=="config.py"&&c.SourceRuleId=="framework-secret-literal"&&c.Severity=="High");
+        Assert.Contains(framework.Controls,c=>c.ControlId=="SUP-04"&&c.State=="Failed"&&c.Location=="docs/setup.md"&&c.Severity=="Low");
+        Assert.DoesNotContain(framework.Controls,c=>c.ControlId=="SUP-04"&&c.Location=="settings.py");
+        Assert.DoesNotContain("'random'",JsonSerializer.Serialize(framework));
         await host.Services.GetRequiredService<FindingProjector>().ProjectAsync(audit.Id,CancellationToken.None);
         await host.Services.GetRequiredService<FindingProjector>().ProjectAsync(clean.Id,CancellationToken.None);
         using var db=host.Services.GetRequiredService<IDbContextFactory<SentinelDbContext>>().CreateDbContext();var finding=db.Set<FindingRow>().Single(f=>f.ProjectId==project.Id);Assert.Equal("New",finding.Status);Assert.Contains("keys/test.pem",finding.Location);

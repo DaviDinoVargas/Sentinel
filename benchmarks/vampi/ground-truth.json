@@ -143,9 +143,10 @@
         "secure": true
       },
       "controls": [
-        "WEB-CFG-05"
+        "WEB-CFG-05",
+        "API-DATA-01"
       ],
-      "basis": "Rota publica nos dois modos (comentario do app.py). Exposicao excessiva de dados; a spec nao declara seguranca para ela, entao API-AUTHZ-01 (que so avalia operacoes que declaram seguranca) nao se aplica.",
+      "basis": "Rota publica nos dois modos (comentario do app.py). Exposicao excessiva de dados; a spec nao declara seguranca para ela, entao API-AUTHZ-01 (que so avalia operacoes que declaram seguranca) nao se aplica. API-DATA-01 (V59, credencial exposta a anonimo) entrou no catalogo depois da V58 e cobre este caso diretamente.",
       "location": "_debug"
     },
     {

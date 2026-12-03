@@ -117,11 +117,39 @@ public sealed class InjectionProbeCheck : IIsolatedCheck
                                 findings.Add(new PluginCheckResult("WEB-INJ-01", "Failed", $"GET {operation.Path}: correlação booleana repetível no parâmetro de {Label(kind)} '{name}'; exatamente uma condição coincide com a linha de base. Indício de SQL injection a confirmar, sem acesso ao banco ou prova de execução SQL.", "Inferred", "Medium", operation.Path, rule));
                         }
                     }
+                    // V59: tríade com controle inexistente — o caso clássico em que a condição verdadeira traz um registro
+                    // (2xx) e a falsa responde "não encontrado" (404 etc.), que a regra acima, por exigir 2xx nas duas, perde.
+                    // Controle = valor aleatório sem aspas. Sinal só quando a FALSA é idêntica ao controle (status e corpo:
+                    // um alvo que ecoa a entrada produz corpos diferentes e não sinaliza) e a VERDADEIRA é 2xx e difere do
+                    // controle; tudo repetido para confirmar. Continua indício inferido, sem prova de execução SQL.
+                    if (!findings.Any(f => f.SourceRuleId?.StartsWith($"webinj01:boolean:{operation.Path}:{name}", StringComparison.Ordinal) == true) &&
+                        !trueReply.Truncated && !falseReply.Truncated && trueReply.Status is >= 200 and < 300)
+                    {
+                        probes++;
+                        var control = await GetAsync(client, Build("sentinel" + Guid.NewGuid().ToString("N")[..10]), ct);
+                        var controlFp = AuthzSupport.Fingerprint(control.Body);
+                        var trueFp = AuthzSupport.Fingerprint(trueReply.Body);
+                        if (!control.Truncated && falseReply.Status == control.Status && AuthzSupport.Fingerprint(falseReply.Body) == controlFp &&
+                            (trueReply.Status != control.Status || trueFp != controlFp))
+                        {
+                            probes += 3;
+                            var confirmedTrue = await GetAsync(client, Build(SqlTruePayload), ct);
+                            var confirmedFalse = await GetAsync(client, Build(SqlFalsePayload), ct);
+                            var confirmedControl = await GetAsync(client, Build("sentinel" + Guid.NewGuid().ToString("N")[..10]), ct);
+                            if (!confirmedTrue.Truncated && !confirmedFalse.Truncated && !confirmedControl.Truncated &&
+                                confirmedTrue.Status == trueReply.Status && AuthzSupport.Fingerprint(confirmedTrue.Body) == trueFp &&
+                                confirmedFalse.Status == control.Status && AuthzSupport.Fingerprint(confirmedFalse.Body) == controlFp &&
+                                confirmedControl.Status == control.Status && AuthzSupport.Fingerprint(confirmedControl.Body) == controlFp)
+                                findings.Add(new PluginCheckResult("WEB-INJ-01", "Failed", $"GET {operation.Path}: no parâmetro de {Label(kind)} '{name}', a condição SQL verdadeira respondeu HTTP {trueReply.Status} com conteúdo, enquanto a falsa respondeu igual a um valor inexistente (HTTP {control.Status}), de forma repetível. Indício de SQL injection booleana a confirmar, sem acesso ao banco ou prova de execução SQL.", "Inferred", "Medium", operation.Path, Truncate($"webinj01:boolean-control:{operation.Path}:{name}")));
+                        }
+                    }
                     // XSS refletido
                     foreach (var (context, template) in XssPayloads)
                     {
                         var marker = "s" + Guid.NewGuid().ToString("N")[..8];
                         var payload = string.Format(template, marker);
+                        // Barra em parâmetro de rota mudaria a estrutura do caminho (a política recusa %2F); não é sonda válida ali.
+                        if (kind == "route" && payload.Contains('/')) continue;
                         probes++;
                         var reply = await GetAsync(client, Build(payload), ct);
                         if (reply.Truncated) incomplete++;

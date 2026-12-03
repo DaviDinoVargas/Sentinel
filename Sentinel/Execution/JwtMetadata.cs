@@ -33,12 +33,15 @@ internal static class JwtMetadata
         var hasSub = HasString("sub");
         var claimNameCount = payload.EnumerateObject().Count();
         long? lifetime = exp.HasValue && iat.HasValue && exp >= 0 && iat >= 0 ? exp - iat : null;
+        // V59: veredito de chave HMAC previsível (só booleano e contagem; ver JwtWeakKey).
+        var weak = parts.Length == 3 ? JwtWeakKey.Evaluate(token, alg) : null;
 
         return JsonSerializer.Serialize(new
         {
             alg, typ, kid = hasKid, headerKeys, segments = parts.Length,
             exp, iat, nbf, lifetimeSeconds = lifetime, hasSignature = parts.Length == 3 && parts[2].Length > 0,
             aud = hasAud, iss = hasIss, sub = hasSub, claimNameCount,
+            weakKey = weak?.WeakKey, weakKeyCandidates = weak?.Candidates, weakKeySearchComplete = weak?.Complete,
         }, new JsonSerializerOptions(JsonSerializerDefaults.Web));
     }
 

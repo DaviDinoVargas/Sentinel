@@ -65,6 +65,15 @@ internal sealed class EnumerationReferenceTarget : IDisposable
             using var input = await JsonDocument.ParseAsync(context.Request.InputStream);
             var email = input.RootElement.TryGetProperty("email", out var e) ? e.GetString() : null;
             var password = input.RootElement.TryGetProperty("password", out var p) ? p.GetString() : null;
+            // AUTH-BRUTE-01: hard-lock bloqueia a conta (423) a partir de 5 falhas, inclusive para a senha certa;
+            // silent-lock recusa tudo com 401 a partir de 5 falhas, sem sinal de bloqueio.
+            if (email == ReferenceEmail && Volatile.Read(ref _knownProbes) >= 5 && _scenario is "hard-lock" or "silent-lock")
+            {
+                context.Response.StatusCode = _scenario == "hard-lock" ? 423 : 401;
+                await Write(_scenario == "hard-lock" ? "{\"error\":\"account_locked\"}" : "{\"error\":\"invalid_credentials\"}");
+                if (password != ReferencePassword) { Interlocked.Increment(ref _probeAttempts); Interlocked.Increment(ref _knownProbes); }
+                return;
+            }
             if (email == ReferenceEmail && password == ReferencePassword)
             {
                 Interlocked.Increment(ref _successfulLogins);
@@ -75,6 +84,8 @@ internal sealed class EnumerationReferenceTarget : IDisposable
             var isKnown = email == ReferenceEmail;
             if (isKnown) Interlocked.Increment(ref _knownProbes);
             if (_scenario == "locked" && attempt > 2) { context.Response.StatusCode = 423; await Write("{\"error\":\"account_locked\"}"); return; }
+            // Limitação de taxa sem bloqueio de conta: 429 + Retry-After a partir da 6ª falha seguida.
+            if (_scenario == "throttle" && attempt > 5) { context.Response.StatusCode = 429; context.Response.AddHeader("Retry-After", "30"); await Write("{\"error\":\"too_many_requests\"}"); return; }
             switch (_scenario)
             {
                 case "error-differs":
@@ -94,11 +105,16 @@ internal sealed class EnumerationReferenceTarget : IDisposable
                     if (isKnown) { Interlocked.Increment(ref _successfulLogins); await Write(JsonSerializer.Serialize(new { data = new { token = AccessToken() } })); }
                     else { context.Response.StatusCode = 401; await Write("{\"error\":\"invalid_credentials\"}"); }
                     return;
+                case "envelope-differs":
+                    // Recusa em 200 com envelope (como o VAmPI): o host compara o campo de erro mesmo sem 4xx.
+                    await Write($"{{\"status\":\"fail\",\"error\":\"{(isKnown ? "invalid_password" : "user_not_found")}\"}}"); return;
+                case "envelope-uniform":
+                    await Write("{\"status\":\"fail\",\"error\":\"invalid_credentials\"}"); return;
                 case "duplicate":
                     // A duplicated error key is ambiguous: the host must not extract a scalar, so the
                     // group's error consistency is unknown and the plugin stays Inconclusive.
                     context.Response.StatusCode = 401; await Write("{\"error\":\"a\",\"error\":\"b\"}"); return;
-                default: // "uniform", "reference-unverified" and "revoked"
+                default: // "uniform", "reference-unverified", "revoked" and lockout scenarios before the threshold
                     context.Response.StatusCode = 401; await Write("{\"error\":\"invalid_credentials\"}"); return;
             }
         }

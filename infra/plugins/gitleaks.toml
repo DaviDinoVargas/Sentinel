@@ -1,3 +1,18 @@
 title = "Sentinel platform rules"
 [extend]
 useDefault = true
+
+# V59: chave de assinatura/sessão de framework com valor literal no código. As regras padrão exigem
+# entropia e deixam passar justamente as chaves fracas ("random", "changeme", "dev-secret"), que são as
+# mais exploráveis (forja de JWT/cookie de sessão). Sem exigência de entropia; placeholders de template
+# e referências a variável de ambiente ficam fora.
+[[rules]]
+id = "framework-secret-literal"
+description = "Chave secreta de framework (SECRET_KEY, JWT_SECRET, signing key...) com valor literal"
+regex = '''(?i)\b(?:secret[_-]?key|jwt[_-]?secret(?:[_-]?key)?|jwt[_-]?key|app[_-]?secret|session[_-]?secret|cookie[_-]?secret|signing[_-]?key|token[_-]?secret)\b['"]?\s*\]?\s*(?:=|:|=>|,)\s*['"]([^'"\s]{4,200})['"]'''
+secretGroup = 1
+keywords = ["secret", "signing", "jwt"]
+
+[[rules.allowlists]]
+regexTarget = "secret"
+regexes = ['''^\$\{''', '''^\$[A-Za-z_]''', '''^%\(''', '''^<[^>]*>$''', '''^\{\{''', '''(?i)^(?:process\.env|os\.environ|env\()''']

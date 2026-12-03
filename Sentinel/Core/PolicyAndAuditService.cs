@@ -19,15 +19,16 @@ public sealed class ScopePolicyEngine
         }
         var active = IsActive(action);
         if (targetUri.Scheme is not ("http" or "https")) return PolicyDecision.Block("O perfil HTTP não aceita este tipo de alvo.");
-        if (targetUri.UserInfo.Length != 0 || targetUri.Fragment.Length != 0 || !ScopeRules.SafePath(targetUri.AbsolutePath))
-            return PolicyDecision.Block("URL ambígua ou com credenciais/fragmento; percent-encoding no caminho ainda não é suportado.");
+        var requestPath = ScopeRules.DecodedRequestPath(targetUri.AbsolutePath);
+        if (targetUri.UserInfo.Length != 0 || targetUri.Fragment.Length != 0 || requestPath is null)
+            return PolicyDecision.Block("URL ambígua ou com credenciais/fragmento; percent-encoding só é aceito quando não codifica separador, ponto, barra invertida, % ou controle.");
         if (!active && !string.Equals(action, "simulated", StringComparison.OrdinalIgnoreCase))
         {
             return PolicyDecision.Block("Ação bloqueada: perfil de execução não reconhecido.");
         }
 
-        var candidates = scopes.Where(candidate => IsAuthorized(candidate, targetUri, nowUtc)).ToArray();
-        if (candidates.Any(s => (s.Rules ?? ScopeRules.LegacyHttp).Exclusions.Any(path => ScopeRules.Within(targetUri.AbsolutePath, path))))
+        var candidates = scopes.Where(candidate => IsAuthorized(candidate, targetUri, requestPath, nowUtc)).ToArray();
+        if (candidates.Any(s => (s.Rules ?? ScopeRules.LegacyHttp).Exclusions.Any(path => ScopeRules.Within(requestPath, path))))
             return PolicyDecision.Block("Caminho explicitamente excluído; exclusões prevalecem sobre escopos sobrepostos.");
         var scope = candidates.FirstOrDefault(s => (requiredScopeId is null || s.Id == requiredScopeId) && (s.Rules ?? ScopeRules.LegacyHttp).Methods.Contains(method) && (s.Rules ?? ScopeRules.LegacyHttp).Actions.Contains(action));
         if (scope is null) return PolicyDecision.Block("Ação bloqueada: o alvo não está em um escopo autorizado e válido.");
@@ -42,7 +43,7 @@ public sealed class ScopePolicyEngine
     private static bool IsLocalTarget(Uri uri) => uri.Host.Equals("localhost", StringComparison.OrdinalIgnoreCase) ||
         System.Net.IPAddress.TryParse(uri.IdnHost.Trim('[', ']'), out var address) && System.Net.IPAddress.IsLoopback(address);
 
-    private static bool IsAuthorized(AuthorizedScope scope, Uri targetUri, DateTimeOffset nowUtc)
+    private static bool IsAuthorized(AuthorizedScope scope, Uri targetUri, string requestedPath, DateTimeOffset nowUtc)
     {
         if (scope.RevokedAtUtc is not null || scope.ExpiresAtUtc <= nowUtc || scope.Rules?.StartsAtUtc > nowUtc ||
             !string.Equals(scope.TargetBaseUri.Scheme, targetUri.Scheme, StringComparison.OrdinalIgnoreCase) ||
@@ -53,7 +54,6 @@ public sealed class ScopePolicyEngine
         }
 
         var basePath = scope.TargetBaseUri.AbsolutePath.TrimEnd('/');
-        var requestedPath = targetUri.AbsolutePath;
         return string.IsNullOrEmpty(basePath) || basePath == "/" ||
             string.Equals(requestedPath, basePath, StringComparison.Ordinal) ||
             requestedPath.StartsWith($"{basePath}/", StringComparison.Ordinal);

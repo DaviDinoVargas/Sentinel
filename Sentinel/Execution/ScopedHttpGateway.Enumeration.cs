@@ -97,7 +97,8 @@ public sealed partial class ScopedHttpGateway
         // senha sintética inválida). Espelha a governança de LoginAsync (escopo, política POST, orçamento de
         // login, verificação de revogação) sem sobrescrever o diagnóstico de login normal do perfil: registra
         // um evento próprio de sondagem e lê a resposta completa só para extrair o campo de erro escalar no host.
-        private async Task<EnumAttempt> AttemptLoginAsync(JsonLoginInput login, string username, string password, string errorPath, string group, CancellationToken ct)
+        private async Task<EnumAttempt> AttemptLoginAsync(JsonLoginInput login, string username, string password, string errorPath, string group, CancellationToken ct,
+            bool requireErrorField = true, string trail = "EnumerationProbe")
         {
             var binding = _credential!;
             byte[]? body = null;
@@ -132,7 +133,7 @@ public sealed partial class ScopedHttpGateway
                 message.Content.Headers.ContentType = new("application/json");
                 using var response = await _client.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, token);
                 var status = (int)response.StatusCode;
-                _gateway._coordinator.Trail(_lease, "EnumerationProbe", $"{_manifest.Metadata.Id} POST {uri.AbsolutePath} grupo={group} -> {status}");
+                _gateway._coordinator.Trail(_lease, trail, $"{_manifest.Metadata.Id} POST {uri.AbsolutePath} grupo={group} -> {status}");
                 // Bloqueio, limite de taxa, redirecionamento ou erro de servidor param o fluxo inteiro.
                 if (status is 423 or 429 || response.Headers.RetryAfter is not null) return new(status, null, false, true, "RateLimitedOrLocked");
                 if (status is >= 500 or (>= 300 and < 400)) return new(status, null, false, true, "TargetUnavailableOrRedirect");
@@ -148,11 +149,16 @@ public sealed partial class ScopedHttpGateway
                         // A senha sintética não é dicionário; uma aceitação inesperada interrompe e nunca
                         // reutiliza a sessão obtida (o token extraído aqui é descartado ao zerar o buffer).
                         if (status is >= 200 and < 300) accepted = TargetJsonLogin.Extract(buffer.AsMemory(0, count), login.Configuration.TokenPath) is not null;
-                        else errorField = EnumerationErrorField(buffer.AsMemory(0, count), errorPath);
+                        // V59: muitas APIs recusam login com 200 e um envelope ({"status":"fail","message":...}).
+                        // O contrato de login define sucesso como token no TokenPath; 2xx JSON sem token é recusa
+                        // e o campo de erro declarado é comparado como em 4xx.
+                        if (!accepted) errorField = EnumerationErrorField(buffer.AsMemory(0, count), errorPath);
                     }
                     finally { System.Security.Cryptography.CryptographicOperations.ZeroMemory(buffer); }
                 }
-                if (status is >= 200 and < 300) return new(status, null, accepted, true, accepted ? "UnexpectedAccept" : "UnexpectedSuccessNoToken");
+                if (accepted) return new(status, null, true, true, "UnexpectedAccept");
+                if (status is >= 200 and < 300 && errorField is null && (requireErrorField || response.Content.Headers.ContentType?.MediaType != "application/json"))
+                    return new(status, null, false, true, "UnexpectedSuccessNoToken");
                 // Falha esperada; se o campo de erro não for escalar/inequívoco, errorField fica null e a
                 // consistência do grupo vira ambígua (o plugin não aprova por ausência de sinal).
                 return new(status, errorField, false, false, null);

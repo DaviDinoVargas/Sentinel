@@ -5,7 +5,13 @@ namespace Sentinel.Execution;
 
 public sealed record JsonLoginConfiguration(string Url, string UsernameField, string PasswordField, string TokenPath,
     string? TenantField = null, string Method = "POST", TargetLogoutConfiguration? Logout = null, TargetRefreshConfiguration? Refresh = null,
-    TargetEnumerationConfiguration? Enumeration = null, TargetLogoutConfiguration? GlobalLogout = null);
+    TargetEnumerationConfiguration? Enumeration = null, TargetLogoutConfiguration? GlobalLogout = null,
+    TargetLockoutConfiguration? Lockout = null);
+// AUTH-BRUTE-01 (conta real de laboratório): caminho JSON da identidade no recurso protegido e quantas
+// tentativas erradas enviar (10–200). As senhas erradas são aleatórias e geradas no host a cada tentativa;
+// nenhuma senha sintética precisa ser configurada. Atenção: um alvo que bloqueia a conta deixa a conta de
+// laboratório bloqueada pelo tempo da política dele — é exatamente o comportamento verificado.
+public sealed record TargetLockoutConfiguration(string IdentityPath, int Attempts = 30);
 // Logout (AUTH-SES-01) e logout global (AUTH-SES-03) usam o mesmo formato não sensível: URL POST no
 // escopo, caminho JSON da identidade no recurso protegido e corpo none/empty-json. São contratos
 // separados porque "encerrar esta sessão" e "encerrar todas as sessões" são requisitos distintos.
@@ -35,8 +41,12 @@ public static class TargetJsonLogin
         if (c.GlobalLogout is { } global && (!ValidLogout(global, input, scope, now) ||
             c.Logout is { } single && string.Equals(single.Url, global.Url, StringComparison.Ordinal)))
             throw new ArgumentException("Logout global exige POST próprio no mesmo escopo (distinto do logout da sessão), formato none/empty-json, caminho JSON e identidade esperada privada. Configure somente quando o contrato exigir encerrar todas as sessões da conta.");
-        if (c.Logout is null && c.GlobalLogout is null && c.Refresh is null && c.Enumeration is null && !string.IsNullOrEmpty(input.ExpectedIdentity))
-            throw new ArgumentException("Identidade esperada exige contrato de sessão ou enumeração.");
+        if (c.Logout is null && c.GlobalLogout is null && c.Refresh is null && c.Enumeration is null && c.Lockout is null && !string.IsNullOrEmpty(input.ExpectedIdentity))
+            throw new ArgumentException("Identidade esperada exige contrato de sessão, enumeração ou bloqueio de conta.");
+        if (c.Lockout is { } lockout && (lockout.Attempts is < 10 or > 200 || string.IsNullOrWhiteSpace(lockout.IdentityPath) ||
+            lockout.IdentityPath.Length > 200 || lockout.IdentityPath.Split('.').Length > 8 || !lockout.IdentityPath.Split('.').All(ValidField) ||
+            string.IsNullOrWhiteSpace(input.ExpectedIdentity) || input.ExpectedIdentity.Length > 512 || input.ExpectedIdentity.Any(char.IsControl)))
+            throw new ArgumentException("Bloqueio de conta exige caminho JSON da identidade, identidade esperada privada e de 10 a 200 tentativas. Configure só em conta de laboratório: um alvo com bloqueio deixa a conta bloqueada pelo tempo da política dele.");
         if (c.Refresh is { } refresh)
         {
             var paths = new[] { refresh.InitialTokenPath, refresh.IdentityPath, refresh.AccessTokenPath, refresh.RotatedTokenPath, refresh.ErrorPath };

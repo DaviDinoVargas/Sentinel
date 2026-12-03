@@ -16,6 +16,7 @@ namespace Sentinel.PluginHost.Checks;
 public sealed class JwtLifecycleCheck : IIsolatedCheck
 {
     private const string ControlId = "AUTH-JWT-02";
+    private const string KeyControlId = "AUTH-JWT-01";
     private const long MaxHealthyLifetimeSeconds = 86_400;
 
     public async Task<PluginExecutionResult> RunAsync(PluginExecutionRequest request, CancellationToken ct)
@@ -79,18 +80,36 @@ public sealed class JwtLifecycleCheck : IIsolatedCheck
         if (Num("nbf") is { } notBefore && notBefore > observedAt)
             temporal.Add(("not-yet-valid", "claim 'nbf' posterior ao instante observado, apesar da resposta 2xx. Confirmar identidade aceita, relógios e tolerância da política do alvo; isto é um indício, não prova de bypass."));
 
-        var evidence = JsonSerializer.Serialize(new { kind = "jwt-lifecycle-v1", alg, segments, hasKid = Bool("kid"), hasExp = exp is not null, hasIat = Num("iat") is not null, lifetimeSeconds = lifetime, hasAud, hasIss, hasSub = Bool("sub"), claimNameCount = Num("claimNameCount"),
+        // V59 (AUTH-JWT-01, chave fraca): o host tentou reproduzir offline a assinatura HMAC com candidatos
+        // previsíveis. Só o veredito chega aqui; nem a chave nem o token atravessam a fronteira.
+        var weakKey = metadata.TryGetProperty("weakKey", out var weakElement) ? weakElement.ValueKind switch { JsonValueKind.True => true, JsonValueKind.False => false, _ => (bool?)null } : null;
+        var weakCandidates = Num("weakKeyCandidates");
+        var keyChecks = new List<PluginCheckResult>();
+        if (weakKey == true)
+            keyChecks.Add(new(KeyControlId, "Failed", $"A assinatura {alg} do token desta sessão foi reproduzida offline com uma chave previsível (achada em {weakCandidates} candidatos de lista pública de palavras/padrões). Quem tiver a mesma lista forja tokens válidos para qualquer identidade. A chave não é exportada.", "Reproduced", "High", null, "jwt-weak-key:hmac"));
+        else if (weakKey == false)
+            keyChecks.Add(new(KeyControlId, "Informational", $"A assinatura {alg} não foi reproduzida com {weakCandidates} chaves previsíveis testadas offline. Não comprova força da chave: só exclui esta lista.", "NotAssessed", "Info"));
+        else if (weakCandidates is > 0)
+            keyChecks.Add(new(KeyControlId, "Informational", $"Busca offline da chave {alg} interrompida pelo orçamento após {weakCandidates} candidatos; nada concluído sobre a chave.", "NotAssessed", "Info"));
+
+        var evidence = JsonSerializer.Serialize(new { kind = "jwt-lifecycle-v1", alg, segments, weakKey, weakKeyCandidates = weakCandidates, hasKid = Bool("kid"), hasExp = exp is not null, hasIat = Num("iat") is not null, lifetimeSeconds = lifetime, hasAud, hasIss, hasSub = Bool("sub"), claimNameCount = Num("claimNameCount"),
             observedAtUnixSeconds = observedAt, nbf = Num("nbf"),
-            limitation = "Só metadados estruturais do token que o gateway já usou (nunca forja nem decifra assinatura); não detecta chave fraca nem confusão de algoritmo (veja AUTH-JWT-01). Comparações temporais usam o relógio do runtime: 2xx não comprova a identidade aceita e a tolerância de relógio do alvo precisa ser confirmada. Token opaco (não JWT) é Inconclusive." });
+            limitation = "Só metadados estruturais do token que o gateway já usou, mais o veredito do host sobre chave HMAC previsível (reprodução offline da assinatura, sem requisição; a chave não sai do host). Não detecta confusão de algoritmo (veja AUTH-JWT-01 ativo). Comparações temporais usam o relógio do runtime: 2xx não comprova a identidade aceita e a tolerância de relógio do alvo precisa ser confirmada. Token opaco (não JWT) é Inconclusive." });
 
         if (reasons.Count == 0 && temporal.Count == 0)
         {
-            if (lifetime is null || alg == "unrecognized") return Inconclusive(request, "Metadados insuficientes: algoritmo não reconhecido ou iat/exp ausentes ou inválidos. Não foi possível avaliar a vida útil; nenhuma assinatura foi verificada.");
+            if (lifetime is null || alg == "unrecognized")
+            {
+                var reason = "Metadados insuficientes: algoritmo não reconhecido ou iat/exp ausentes ou inválidos. Não foi possível avaliar a vida útil; nenhuma assinatura foi verificada.";
+                if (keyChecks.Count == 0) return Inconclusive(request, reason);
+                return new(request.ContractVersion, PluginExecutionOutcome.Succeeded, [new PluginCheckResult(ControlId, "Inconclusive", reason, "NotAssessed", "Info"), .. keyChecks], [new PluginEvidenceRef(reason, evidence)], []);
+            }
             var passed = "Estrutura JWT desta sessão: campo de assinatura presente, exp posterior a iat e ao instante observado, nbf ausente ou não futuro, vida útil até 24h e aud ou iss presente. A assinatura e os valores de audiência/emissor não foram validados por este controle.";
-            return new(request.ContractVersion, PluginExecutionOutcome.Succeeded, [new PluginCheckResult(ControlId, "Passed", passed, "Reproduced", "Info")], [new PluginEvidenceRef(passed, evidence)], []);
+            return new(request.ContractVersion, PluginExecutionOutcome.Succeeded, [new PluginCheckResult(ControlId, "Passed", passed, "Reproduced", "Info"), .. keyChecks], [new PluginEvidenceRef(passed, evidence)], []);
         }
         var checks = reasons.Select(r => new PluginCheckResult(ControlId, "Failed", $"Token JWT desta sessão: {r.Message}", "Reproduced", r.Severity, null, $"jwt-lifecycle:{r.Rule}")).ToList();
         checks.AddRange(temporal.Select(r => new PluginCheckResult(ControlId, "Failed", r.Message, "Inferred", "Medium", null, $"jwt-lifecycle:{r.Rule}")));
+        checks.AddRange(keyChecks);
         return new(request.ContractVersion, PluginExecutionOutcome.Succeeded, checks, [new PluginEvidenceRef(checks[0].Summary, evidence)], []);
     }
 
