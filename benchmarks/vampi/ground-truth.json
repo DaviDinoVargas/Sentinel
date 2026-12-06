@@ -253,8 +253,11 @@
         "vulnerable": true,
         "secure": true
       },
-      "controls": [],
-      "basis": "Rota publica e destrutiva; excluida do escopo de proposito (o harness a usa para reiniciar o estado). Nao testavel com seguranca."
+      "controls": [
+        "API-AUTHZ-08"
+      ],
+      "basis": "Rota publica e destrutiva; continua fora do escopo ativo de proposito (o harness a usa para reiniciar o estado) e nunca e chamada. V60: o contrato declara GET /createdb sem requisito de seguranca, e o API-AUTHZ-08 passou a apontar GET com nome de acao que muda estado sem seguranca declarada (inferencia estatica pelo contrato, sem requisicao).",
+      "location": "/createdb"
     },
     {
       "id": "VAMPI-NO-CORS",

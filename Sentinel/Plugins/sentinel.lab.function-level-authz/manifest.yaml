@@ -2,7 +2,7 @@ apiVersion: sentinel.dev/v1
 kind: PluginManifest
 metadata:
   id: sentinel.lab.function-level-authz
-  version: 1.0.1
+  version: 1.0.2
   name: Autorização em nível de função com papel privilegiado e menor (API-AUTHZ-06)
 spec:
   type: security-test
@@ -18,10 +18,10 @@ spec:
       identity: dual
       loginRequests: 2
       arbitraryPaths: true
-      methods: [GET, POST, PUT, PATCH]
+      methods: [GET, POST, PUT, PATCH, DELETE]
       requestBodyBytes: 65536
       requestContentTypes: [application/json]
-      writeRequests: 12
+      writeRequests: 16
       maxRequests: 60
       bodyBytes: 65536
   resources:

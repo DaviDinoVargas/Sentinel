@@ -118,7 +118,15 @@ public sealed class VampiBenchmarkTests
         // 2. Cada auditoria parte do banco recém-recriado: plugins de escrita não contaminam a seguinte.
         async Task Run(string label, string action, string path, Guid? credential = null, Guid? second = null, string[]? extra = null)
         {
-            (await target.GetAsync("createdb")).EnsureSuccessStatusCode();
+            // O SQLite do VAmPI às vezes responde 500 ("database is locked") logo após a auditoria anterior; repete
+            // algumas vezes antes de desistir, como o script faz ao subir os alvos.
+            for (var attempt = 1; ; attempt++)
+            {
+                using var reset = await target.GetAsync("createdb");
+                if (reset.IsSuccessStatusCode) break;
+                if (attempt >= 8) reset.EnsureSuccessStatusCode();
+                await Task.Delay(TimeSpan.FromSeconds(2));
+            }
             var url = new Uri(baseUri, path).AbsoluteUri;
             var audit = await Post<Audit>(client, $"/api/v1/projects/{project.Id}/audits", new RequestAuditRequest(url, action, action != "simulated",
                 credential, credential is null ? null : "allow", false, DataOrigins.Software, second, extra));

@@ -8,6 +8,10 @@ namespace Sentinel.PluginHost.Checks;
 // reusa o carregador OpenAPI v2 (OpenAPI 3.x e Swagger 2, JSON/YAML, $ref locais) sobre o snapshot
 // somente leitura e aponta operações que ALTERAM dados (POST/PUT/PATCH/DELETE) sem requisito de
 // segurança declarado. Sem rede. Avalia TODAS as operações exportáveis (até 10.000), não um recorte.
+// V60: GET/HEAD cujo caminho NOMEIA uma ação que muda estado (createdb, reset, purge, seed, delete, run...;
+// ver StateChangingRoutes) e não declara segurança também é exposição: a ação fica ao alcance de qualquer
+// cliente, e por um método que caches, pré-carregamento, crawlers e links disparam sem intenção. Inferido
+// pelo NOME (Inferred), não pelo comportamento.
 public sealed class ApiAuthDeclaredCheck : IIsolatedCheck
 {
     private const string ControlId = "API-AUTHZ-08";
@@ -47,7 +51,15 @@ public sealed class ApiAuthDeclaredCheck : IIsolatedCheck
         var publicByFunction = operations.Where(o => Mutating.Contains(o.Method) && Undeclared.Contains(o.Security) && IsPublicByFunction(o.Method, o.Path)).ToArray();
         var exposed = operations.Where(o => Mutating.Contains(o.Method) && Undeclared.Contains(o.Security) && !IsPublicByFunction(o.Method, o.Path)).ToArray();
         var mutating = operations.Count(o => Mutating.Contains(o.Method));
+        var actionReads = operations.Where(o => o.Method is "GET" or "HEAD" && Undeclared.Contains(o.Security) && StateChangingRoutes.IsStateChanging(o.Path)).ToArray();
         var checks = new List<PluginCheckResult>();
+        foreach (var operation in actionReads.Take(20))
+        {
+            var rule = $"{operation.Method}-ACTION:{operation.Path}";
+            checks.Add(new PluginCheckResult(ControlId, "Failed",
+                $"{operation.Method} {operation.Path} nomeia uma ação que muda estado (\"{StateChangingRoutes.ActionWord(operation.Path)}\") e não declara requisito de segurança ({operation.Security}): qualquer cliente — e qualquer cache, crawler ou link — a dispara. Use método não seguro (POST/DELETE) com autorização.",
+                "Inferred", "Medium", operation.Path, rule[..Math.Min(128, rule.Length)]));
+        }
         if (exposed.Length > 0)
         {
             // Um achado por operação (até 30), com triagem própria; o restante entra na evidência.
@@ -57,6 +69,7 @@ public sealed class ApiAuthDeclaredCheck : IIsolatedCheck
             if (exposed.Length > 30)
                 checks.Add(new PluginCheckResult(ControlId, "Failed", $"Mais {exposed.Length - 30} operação(ões) mutável(is) sem segurança declarada; lista completa na evidência.", "Confirmed-by-inspection", "Medium"));
         }
+        else if (actionReads.Length > 0) { }
         else if (truncated)
             checks.Add(new PluginCheckResult(ControlId, "Inconclusive", $"Nenhuma operação mutável sem segurança entre as {operations.Count} avaliadas, mas o inventário foi truncado ({total} declaradas ou arquivos não lidos); resultado parcial.", "NotAssessed", "Info"));
         else
@@ -67,8 +80,9 @@ public sealed class ApiAuthDeclaredCheck : IIsolatedCheck
             kind = "api-auth-declared-v1", operations = operations.Count, mutating, declaredTotal = total,
             mutatingWithoutSecurity = exposed.Take(100).Select(o => new { method = o.Method, path = o.Path, security = o.Security }),
             exposedTotal = exposed.Length, truncated,
+            stateChangingReadsWithoutSecurity = actionReads.Take(50).Select(o => new { method = o.Method, path = o.Path, action = StateChangingRoutes.ActionWord(o.Path), security = o.Security }),
             publicByFunction = publicByFunction.Take(50).Select(o => new { method = o.Method, path = o.Path }),
-            limitation = "Contrato OpenAPI/Swagger declarado no código; não verifica o comportamento do alvo nem se a exigência declarada é aplicada. Operações de leitura sem segurança não reprovam (podem ser públicas por desenho), nem POST cujo último segmento nomeia login, cadastro, renovação de sessão ou recuperação de senha (públicas por função; a avaliação delas é AUTH-*).",
+            limitation = "Contrato OpenAPI/Swagger declarado no código; não verifica o comportamento do alvo nem se a exigência declarada é aplicada. Operações de leitura sem segurança não reprovam (podem ser públicas por desenho) — exceto GET/HEAD cujo caminho nomeia uma ação que muda estado (inferência pelo nome), nem POST cujo último segmento nomeia login, cadastro, renovação de sessão ou recuperação de senha (públicas por função; a avaliação delas é AUTH-*).",
         }, Json);
         return new(request.ContractVersion, PluginExecutionOutcome.Succeeded, checks, [new PluginEvidenceRef(checks[0].Summary, evidence)], []);
     }

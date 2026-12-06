@@ -57,9 +57,13 @@ public sealed class JwtLifecycleTests
     [Fact]
     public async Task Token_sem_audiencia_nem_emissor_reprova_baixo()
     {
-        var control = Assert.Single((await RunAsync("jwt-noaudience")).Controls, item => item.ControlId == "AUTH-JWT-02");
-        Assert.Equal("Failed", control.State); Assert.Equal("Low", control.Severity);
+        var controls = (await RunAsync("jwt-noaudience")).Controls.Where(item => item.ControlId == "AUTH-JWT-02").ToArray();
+        var control = Assert.Single(controls, item => item.State == "Failed");
+        Assert.Equal("Low", control.Severity);
         Assert.Equal("jwt-lifecycle:no-audience-issuer", control.SourceRuleId);
+        // V60: a expiração (1 h) continua avaliável e é aprovada em separado.
+        var expiry = Assert.Single(controls, item => item.State == "Passed");
+        Assert.Equal("jwt-lifecycle:exp-bounded", expiry.SourceRuleId);
     }
 
     [Fact]

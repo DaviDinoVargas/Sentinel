@@ -39,6 +39,19 @@ public sealed class ApiAuthDeclaredTests
         Assert.Equal("Passed", Assert.Single((await RunAsync(spec)).Controls, item => item.ControlId == "API-AUTHZ-08").State);
     }
 
+    // V60: GET que nomeia ação destrutiva (o /createdb do VAmPI recria o banco) sem segurança declarada reprova,
+    // inferido pelo nome; o mesmo GET com segurança e uma leitura comum sem segurança não reprovam.
+    [Fact]
+    public async Task Get_com_nome_de_acao_sem_seguranca_reprova_por_inferencia()
+    {
+        var spec = Head + "\"paths\":{\"/createdb\":{\"get\":" + Open + "},\"/admin/purgeCache\":{\"get\":" + Secured + "},\"/users/v1/_debug\":{\"get\":" + Open + "}}}";
+        var control = Assert.Single((await RunAsync(spec)).Controls, item => item.ControlId == "API-AUTHZ-08");
+        Assert.Equal("Failed", control.State);
+        Assert.Equal("Inferred", control.Confidence);
+        Assert.Equal("GET-ACTION:/createdb", control.SourceRuleId);
+        Assert.Contains("createdb", control.Summary);
+    }
+
     [Fact]
     public async Task Sem_openapi_e_inconclusivo()
     {

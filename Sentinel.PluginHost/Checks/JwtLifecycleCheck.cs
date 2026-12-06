@@ -11,6 +11,7 @@ namespace Sentinel.PluginHost.Checks;
 //   - "exp" no passado já no momento da emissão (lifetimeSeconds<=0) → Failed Medium;
 //   - vida útil > 24 h (lifetimeSeconds > 86400) com "iat" presente  → Failed Low (janela de reuso grande);
 //   - nem "aud" nem "iss" presentes                                 → Failed Low (token aceito por qualquer serviço que confie no emissor, sem escopo declarado).
+// V60: com aud/iss ausentes como único problema, a expiração saudável é aprovada em separado (jwt-lifecycle:exp-bounded).
 // Passed só quando nenhuma dessas condições se aplica. Sem credencial JWT (token opaco, sem 2-3 segmentos) ou
 // sem o cabeçalho sintético (capacidade não concedida) o resultado é Inconclusive, nunca aprovação por omissão.
 public sealed class JwtLifecycleCheck : IIsolatedCheck
@@ -109,6 +110,14 @@ public sealed class JwtLifecycleCheck : IIsolatedCheck
         }
         var checks = reasons.Select(r => new PluginCheckResult(ControlId, "Failed", $"Token JWT desta sessão: {r.Message}", "Reproduced", r.Severity, null, $"jwt-lifecycle:{r.Rule}")).ToList();
         checks.AddRange(temporal.Select(r => new PluginCheckResult(ControlId, "Failed", r.Message, "Inferred", "Medium", null, $"jwt-lifecycle:{r.Rule}")));
+        // V60: a expiração é um aspecto independente. Se o ÚNICO problema é não declarar aud/iss, a janela de validade
+        // continua avaliável e saudável: aprova-se ESSE aspecto em separado (regra própria), sem apagar o achado.
+        // Token sem assinatura nunca aprova a expiração (o 'exp' de um token forjável não limita nada).
+        if (temporal.Count == 0 && alg != "unrecognized" && exp is not null && lifetime is > 0 and <= MaxHealthyLifetimeSeconds
+            && reasons.All(r => r.Rule == "no-audience-issuer"))
+            checks.Add(new PluginCheckResult(ControlId, "Passed",
+                $"Expiração do token desta sessão: 'exp' presente, posterior a 'iat' e ao instante observado, vida útil de {lifetime}s (até 24h). Só a janela de validade é aprovada aqui; os demais achados deste controle continuam válidos.",
+                "Reproduced", "Info", null, "jwt-lifecycle:exp-bounded"));
         checks.AddRange(keyChecks);
         return new(request.ContractVersion, PluginExecutionOutcome.Succeeded, checks, [new PluginEvidenceRef(checks[0].Summary, evidence)], []);
     }

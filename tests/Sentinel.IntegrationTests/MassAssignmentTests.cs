@@ -102,6 +102,41 @@ public sealed class MassAssignmentTests
         Assert.Contains(safe.Controls, item => item.ControlId == "API-AUTHZ-04" && item.State == "Passed");
     }
 
+    // V60: contrato no formato do VAmPI — cadastro sem eco (só mensagem, 200 também para nome repetido), listagem
+    // que é projeção sem o campo privilegiado, _debug com o registro inteiro e um GET /createdb que apaga tudo.
+    private static string QuietSpec(string variant)
+    {
+        var root = "/authenticated/mass-quiet-" + variant;
+        var get = "{\"get\":{\"security\":[{\"b\":[]}],\"responses\":{\"200\":{\"description\":\"ok\"}}}}";
+        return "{\"openapi\":\"3.0.3\",\"info\":{\"title\":\"x\",\"version\":\"1\"},\"paths\":{"
+            + "\"" + root + "/createdb\":" + get + ","
+            + "\"" + root + "/register\":{\"post\":{\"security\":[{\"b\":[]}],\"requestBody\":{\"required\":true,\"content\":{\"application/json\":{\"schema\":{\"type\":\"object\",\"required\":[\"name\",\"email\"],\"properties\":{\"name\":{\"type\":\"string\"},\"email\":{\"type\":\"string\"}}}}}},\"responses\":{\"200\":{\"description\":\"ok\"}}}},"
+            + "\"" + root + "/users\":" + get + ","
+            + "\"" + root + "/_debug\":" + get + "}}";
+    }
+
+    [Theory]
+    [InlineData("vuln", "Failed")]
+    [InlineData("safe", "Passed")]
+    public async Task Cadastro_sem_eco_e_confirmado_pela_leitura_de_volta_sem_tocar_rota_de_acao(string variant, string expected)
+    {
+        var (audit, _, evidence) = await RunAsync(variant, allowPost: true, spec: QuietSpec(variant));
+        var control = Assert.Single(audit.Controls, item => item.ControlId == "API-AUTHZ-04");
+        Assert.True(control.State == expected, control.State + ": " + control.Summary);
+        if (expected == "Failed")
+        {
+            Assert.Contains("isAdmin", control.Summary);
+            Assert.Contains("lido de volta", control.Summary);
+        }
+        using var envelope = JsonDocument.Parse(evidence);
+        using var document = JsonDocument.Parse(envelope.RootElement.GetProperty("details").GetString()!);
+        var operation = Assert.Single(document.RootElement.GetProperty("operations").EnumerateArray());
+        Assert.Equal("read-back", operation.GetProperty("observation").GetString());
+        var reads = operation.GetProperty("readBack").EnumerateArray().Select(item => item.GetString()!).ToArray();
+        Assert.Contains(reads, item => item.StartsWith("/authenticated/mass-quiet-" + variant + "/_debug", StringComparison.Ordinal));
+        Assert.DoesNotContain(reads, item => item.Contains("createdb", StringComparison.Ordinal));
+    }
+
     [Fact]
     public async Task Escopo_sem_POST_nao_escreve_nada_e_o_resultado_nao_e_aprovacao()
     {

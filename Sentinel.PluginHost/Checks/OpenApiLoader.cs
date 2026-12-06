@@ -11,14 +11,14 @@ public sealed record ApiParameter(string Name, string In, bool Required, string 
 public sealed record ApiField(string Name, string Type, bool Required, string? Format, bool ReadOnly, string[]? Enum);
 public sealed record ApiBody(string[] ContentTypes, bool Required, ApiField[] Fields, bool FieldsTruncated);
 public sealed record ApiOperationDetail(string File, string Version, string Method, string Path, string Security, bool Deprecated,
-    string? OperationId, string[] Tags, ApiParameter[] Parameters, ApiBody? Body, string[] Responses);
+    string? OperationId, string[] Tags, ApiParameter[] Parameters, ApiBody? Body, string[] Responses, bool AdminOnly = false);
 
 // Carregador de contratos OpenAPI 3.0/3.1 e Swagger 2.0 em JSON ou YAML, SEM rede: nada é buscado,
 // nenhum exemplo, descrição, valor padrão ou credencial é exportado. $ref locais ("#/...") são
 // resolvidos com limites de profundidade, ciclo e orçamento; $ref externo vira diagnóstico, nunca
 // busca. YAML é convertido por uma árvore com orçamento de nós, então aliases/âncoras que
 // multiplicam o documento ("billion laughs") estouram o orçamento e o arquivo é recusado.
-public static class OpenApiLoader
+public static partial class OpenApiLoader
 {
     public sealed record Result(IReadOnlyList<ApiOperationDetail> Operations, int OperationCount, int Rejected, IReadOnlyList<string> Diagnostics, bool Parsed, string? Version);
 
@@ -195,8 +195,19 @@ public static class OpenApiLoader
         var hasBody = contentTypes.Count > 0 || bodyFields.Count > 0;
         return new(file, version, method.ToUpperInvariant(), path, SecurityOf(operation["security"] ?? root["security"]),
             operation["deprecated"] is JsonValue dv && dv.TryGetValue<bool>(out var dep) && dep, operationId, tags, parameters.ToArray(),
-            hasBody ? new ApiBody(contentTypes.ToArray(), bodyRequired, bodyFields.ToArray(), bodyTruncated) : null, responses);
+            hasBody ? new ApiBody(contentTypes.ToArray(), bodyRequired, bodyFields.ToArray(), bodyTruncated) : null, responses,
+            DeclaresAdminOnly(operation["summary"]) || DeclaresAdminOnly(operation["description"]));
     }
+
+    // V60: o texto do contrato NÃO é exportado; só este sinal tipado. Verdadeiro quando summary/description declaram
+    // restrição a administradores ("Only Admins", "admin only", "requires admin role", "somente administradores").
+    // Usado pelo API-AUTHZ-06 para reconhecer função administrativa que não tem "admin" no caminho, tag ou operationId.
+    public static bool DeclaresAdminOnly(JsonNode? text)
+        => text is JsonValue value && value.TryGetValue<string>(out var s) && s.Length <= 4000 && AdminOnlyText().IsMatch(s);
+
+    [GeneratedRegex(@"\b(?:only\s+(?:for\s+)?(?:the\s+)?admin(?:istrator)?s?|admin(?:istrator)?s?[\s-]+only|(?:requires?|required)\s+(?:an?\s+)?admin(?:istrator)?(?:\s+(?:role|privileges?|rights|access|user))?|admin(?:istrator)?\s+(?:role|privileges?|rights|access)\s+(?:is\s+)?required|restricted\s+to\s+admin(?:istrator)?s?|(?:somente|apenas|exclusivo\s+(?:para|de))\s+(?:o\s+|os\s+)?administrador(?:es)?|solo\s+(?:para\s+)?administradores)\b",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex AdminOnlyText();
 
     // Achata propriedades de objetos (com allOf/oneOf/anyOf, $ref local e objetos aninhados até
     // profundidade 3, em nomes com ponto). Só nomes, tipos, formatos, obrigatoriedade e até 8 valores

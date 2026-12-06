@@ -2,7 +2,7 @@ apiVersion: sentinel.dev/v1
 kind: PluginManifest
 metadata:
   id: sentinel.lab.mass-assignment
-  version: 1.0.1
+  version: 1.0.2
   name: Mass assignment — propriedades privilegiadas não declaradas (API-AUTHZ-04)
 spec:
   type: security-test
@@ -21,8 +21,8 @@ spec:
       requestBodyBytes: 65536
       requestContentTypes: [application/json]
       writeRequests: 24
-      maxRequests: 40
-      bodyBytes: 65536
+      maxRequests: 64
+      bodyBytes: 262144
       authenticatedResponseHeaders: true
   resources:
     timeoutSeconds: 60

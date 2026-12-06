@@ -27,8 +27,9 @@ internal static class ContractBodies
             {
                 if (operation.ValueKind != JsonValueKind.Object || !operation.TryGetProperty("method", out var method) || !operation.TryGetProperty("path", out var path)
                     || method.GetString() is not { } m || path.GetString() is not { } p) continue;
-                _index.TryAdd(m + " " + p, operation);
-                _ordered.Add(operation);
+                // V60: o mesmo contrato em mais de um arquivo (openapi.yml + openapi3.yml) repetia cada operação; a cópia
+                // repetida gastava o teto de operações e de leituras dos plugins sem acrescentar nada. Vale a primeira.
+                if (_index.TryAdd(m + " " + p, operation)) _ordered.Add(operation);
             }
         }
 
@@ -76,6 +77,28 @@ internal static class ContractBodies
                     if (pathParams.Length == 0 && queryParams.Length == 0) continue;
                     result.Add(new(path, pathParams, queryParams));
                     if (result.Count >= max) break;
+                }
+                catch (Exception exception) when (exception is KeyNotFoundException or InvalidOperationException) { }
+            }
+            return result;
+        }
+
+        // V60: TODAS as operações GET de caminho seguro (com ou sem parâmetros), na ordem do contrato — base da
+        // leitura de confirmação. Quem chama decide o que é seguro ler (ver StateChangingRoutes).
+        internal List<ReadOperation> AllReads()
+        {
+            var result = new List<ReadOperation>();
+            foreach (var operation in _ordered)
+            {
+                try
+                {
+                    if (operation.GetProperty("method").GetString() != "GET") continue;
+                    var path = operation.GetProperty("path").GetString();
+                    if (path is null || !SourceOpenApiCheck.SafePath(path)) continue;
+                    var parameters = operation.TryGetProperty("parameters", out var declared) && declared.ValueKind == JsonValueKind.Array ? declared.EnumerateArray().ToArray() : [];
+                    result.Add(new(path,
+                        parameters.Where(p => p.GetProperty("in").GetString() == "path").Select(p => p.Clone()).ToArray(),
+                        parameters.Where(p => p.GetProperty("in").GetString() == "query").Select(p => p.Clone()).ToArray()));
                 }
                 catch (Exception exception) when (exception is KeyNotFoundException or InvalidOperationException) { }
             }

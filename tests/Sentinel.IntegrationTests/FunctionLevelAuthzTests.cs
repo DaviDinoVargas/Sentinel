@@ -93,6 +93,40 @@ public sealed class FunctionLevelAuthzTests
         Assert.DoesNotContain((await RunAsync(Spec("bfla-safe"), false)).Controls, item => item.ControlId == "API-AUTHZ-06");
     }
 
+    // V60: exclusão administrativa reconhecida só pela restrição declarada no summary (caminho, tag e operationId
+    // sem "admin"), exercitada pelo papel menor contra um recurso INEXISTENTE (id sintético).
+    private static string SpecAdminDelete(string scenario) =>
+        Wrap("\"/authenticated/" + scenario + "/accounts/{username}\":{\"delete\":{\"summary\":\"Deletes user by username (Only Admins)\",\"operationId\":\"accounts.delete\","
+            + "\"parameters\":[{\"name\":\"username\",\"in\":\"path\",\"required\":true,\"schema\":{\"type\":\"string\"}}]," + Ok + "}}");
+
+    [Theory]
+    [InlineData("bfla-safe", "Passed")]
+    [InlineData("bfla-vuln", "Failed")]
+    public async Task Exclusao_declarada_so_para_admin_e_testada_sem_apagar_recurso_real(string scenario, string expected)
+    {
+        var (audit, execution) = await RunAsync(SpecAdminDelete(scenario), true, ["GET", "DELETE"]);
+        var control = Assert.Single(audit.Controls, item => item.ControlId == "API-AUTHZ-06");
+        Assert.True(control.State == expected, control.State + ": " + control.Summary);
+        if (expected == "Failed")
+        {
+            Assert.Equal("Inferred", control.Confidence);
+            Assert.Equal("bfla:DELETE:/authenticated/bfla-vuln/accounts/{username}", control.SourceRuleId);
+        }
+        // A única exclusão enviada foi contra um id sintético inexistente.
+        Assert.All(execution.Events.Where(item => item.Kind == "WriteTrail"), item => Assert.Contains("sentinel-absent-", item.Detail));
+        Assert.Contains(execution.Events, item => item.Kind == "WriteTrail" && item.Detail.Contains("DELETE", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("Deletes user by username (Only Admins)", true)]
+    [InlineData("Admin only: rotate keys", true)]
+    [InlineData("Requires admin role", true)]
+    [InlineData("Somente administradores podem excluir", true)]
+    [InlineData("Lists admins of the workspace", false)]
+    [InlineData("Returns the administrator contact", false)]
+    public void Restricao_a_administradores_e_lida_do_texto_do_contrato(string text, bool expected)
+        => Assert.Equal(expected, Sentinel.PluginHost.Checks.OpenApiLoader.DeclaresAdminOnly(System.Text.Json.Nodes.JsonValue.Create(text)));
+
     private static async Task<Audit> RunAsync(string openApi, bool withSecondary) => (await RunAsync(openApi, withSecondary, null)).Audit;
 
     private static async Task<(Audit Audit, ExecutionSnapshot Execution)> RunAsync(string openApi, bool withSecondary, string[]? methods)

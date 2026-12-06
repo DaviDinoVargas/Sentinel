@@ -2,7 +2,7 @@ apiVersion: sentinel.dev/v1
 kind: PluginManifest
 metadata:
   id: sentinel.source.api-auth-declared
-  version: 1.0.0
+  version: 1.0.1
   name: Operações mutáveis sem segurança declarada (API-AUTHZ-08)
 spec:
   type: dependency-analyzer

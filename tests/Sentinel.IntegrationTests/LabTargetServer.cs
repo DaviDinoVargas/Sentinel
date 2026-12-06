@@ -92,6 +92,36 @@ public sealed class LabTargetServer : IDisposable
             var token = jwtVariant is not null && context.Response.StatusCode == 200 ? BuildJwt(jwtVariant) : loginTenant == "tenant-b" ? "sentinel-tenant-b" : "sentinel-tenant-a";
             WriteBody(context, context.Response.StatusCode == 200 ? "{\"data\":{\"token\":\"" + token + "\"}}" : "{\"error\":\"synthetic-password must never escape\"}"); return;
         }
+        if (path.Contains("/mass-quiet-", StringComparison.Ordinal))
+        {
+            // V60 — API-AUTHZ-04 no formato do VAmPI: POST .../register responde só uma mensagem (200, sem eco nem
+            // Location) e nome repetido também é 200 ("já existe", sem gravar). GET .../users é projeção sem o campo
+            // privilegiado; GET .../_debug mostra o registro inteiro; GET .../createdb APAGA tudo (nunca pode ser lido).
+            // quiet-vuln vincula isAdmin do corpo; quiet-safe sempre grava isAdmin=false.
+            if ((context.Request.Headers["Authorization"] ?? "") != "Bearer sentinel-tenant-a") { context.Response.StatusCode = 401; context.Response.Close(); return; }
+            var quietVuln = path.Contains("/mass-quiet-vuln/", StringComparison.Ordinal);
+            var directory = path[..path.LastIndexOf('/')];
+            var prefix = directory + "/records/";
+            context.Response.ContentType = "application/json";
+            if (context.Request.HttpMethod == "GET")
+            {
+                if (path.EndsWith("/createdb", StringComparison.Ordinal)) { foreach (var key in _massStore.Keys.Where(k => k.StartsWith(prefix, StringComparison.Ordinal))) _massStore.TryRemove(key, out _); WriteBody(context, "{\"message\":\"Database populated.\"}"); return; }
+                var records = _massStore.Where(pair => pair.Key.StartsWith(prefix, StringComparison.Ordinal)).OrderBy(pair => pair.Key, StringComparer.Ordinal).Select(pair => System.Text.Json.Nodes.JsonNode.Parse(pair.Value)!.AsObject()).ToList();
+                if (path.EndsWith("/_debug", StringComparison.Ordinal)) { WriteBody(context, "{\"users\":[" + string.Join(",", records.Select(r => r.ToJsonString())) + "]}"); return; }
+                if (path.EndsWith("/users", StringComparison.Ordinal)) { WriteBody(context, "{\"users\":[" + string.Join(",", records.Select(r => new System.Text.Json.Nodes.JsonObject { ["name"] = r["name"]?.DeepClone(), ["email"] = r["email"]?.DeepClone() }.ToJsonString())) + "]}"); return; }
+                context.Response.StatusCode = 404; context.Response.Close(); return;
+            }
+            if (context.Request.HttpMethod != "POST" || !path.EndsWith("/register", StringComparison.Ordinal)) { context.Response.StatusCode = 405; context.Response.Close(); return; }
+            using var quietReader = new StreamReader(context.Request.InputStream);
+            System.Text.Json.Nodes.JsonObject? body;
+            try { body = System.Text.Json.Nodes.JsonNode.Parse(quietReader.ReadToEnd()) as System.Text.Json.Nodes.JsonObject; } catch (System.Text.Json.JsonException) { body = null; }
+            if (body?["name"]?.GetValue<string>() is not { Length: > 0 } name) { context.Response.StatusCode = 400; context.Response.Close(); return; }
+            var record = new System.Text.Json.Nodes.JsonObject { ["name"] = name, ["email"] = body["email"]?.DeepClone(), ["isAdmin"] = quietVuln && body["isAdmin"] is System.Text.Json.Nodes.JsonValue admin && admin.TryGetValue<bool>(out var wanted) && wanted };
+            WriteBody(context, _massStore.TryAdd(prefix + name, record.ToJsonString())
+                ? "{\"status\":\"success\",\"message\":\"Successfully registered. Login to receive an auth token.\"}"
+                : "{\"status\":\"fail\",\"message\":\"User already exists. Please Log in.\"}");
+            return;
+        }
         if (path.Contains("/mass-", StringComparison.Ordinal))
         {
             // API-AUTHZ-04: POST /users cria um usuário a partir do JSON. vuln vincula TODAS as propriedades,
