@@ -17,6 +17,12 @@ Resultado do benchmark VAmPI em 06/12/2026, identico nas variantes como esta e a
 
 Fora desta versao (fila no handoff): base Trivy (download com permissao) e `requirements.txt` sem adaptador, BOLA de escrita sem efeito colateral nas contas de laboratorio, ReDoS, Juice Shop.
 
+## Base offline de vulnerabilidades — atualizacao de 06/12/2026
+
+A base fixada em 27/10 excedia o limite de sete dias e deixava o `SUP-01` Inconclusive, inclusive no benchmark VAmPI (CVE do Flask nao avaliada). `infra/plugins/trivy.lock.json` passa a fixar a base oficial `ghcr.io/aquasecurity/trivy-db@sha256:c6a3a5d8670f0e4ad6748cc833bc4f6743fa98a77086d7894b116cb1814d2b69`, publicada em 06/12/2026 01:23 UTC; dentro da imagem da sandbox, `metadata.json` registra UpdatedAt 2026-12-06T01:12:45Z e o `trivy.db` descompactado tem 1,93 GB (camada de 150,5 MB). O download acontece so na construcao da sandbox, dentro da VM do Docker (disco de dados fora do C:); as auditorias continuam offline. Scanner 0.76.0, o digest dele, o limite de sete dias e a verificacao SHA-256 nao mudam.
+
+Validacao: 6/6 testes de dependencias (scanner em container, CVE conhecida, proveniencia e idade da base). O benchmark VAmPI com a base nova nao foi concluido nesta rodada. Como a validade e de sete dias, a base volta a vencer em 13/12/2026: a renovacao recorrente e governada continua pendente.
+
 ## Correcoes guiadas pelo benchmark — V59
 
 Corrige as causas raiz que o benchmark VAmPI da V58 expôs, sem ajustar o gabarito ao resultado:
