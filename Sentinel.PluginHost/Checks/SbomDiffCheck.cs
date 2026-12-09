@@ -1,4 +1,4 @@
-using System.Text.Json;
+﻿using System.Text.Json;
 using Sentinel.Contracts;
 
 namespace Sentinel.PluginHost.Checks;
@@ -90,10 +90,9 @@ public sealed class SbomDiffCheck : IIsolatedCheck
                 if (item.ValueKind != JsonValueKind.Object || item.EnumerateObject().GroupBy(property => property.Name).Any(group => group.Count() != 1)) return false;
                 var ecosystem = Text(item, "ecosystem"); var name = Text(item, "name"); var version = Text(item, "declaredVersion"); var file = Text(item, "file");
                 var kind = Text(item, "kind");
-                if (ecosystem is not ("npm" or "NuGet") || name.Length == 0 || version.Length == 0 || file.Length == 0 ||
+                if (!ManifestParsers.Ecosystems.Contains(ecosystem) || !ManifestParsers.ValidName(ecosystem, name) || version.Length == 0 || file.Length == 0 ||
                     new[] { ecosystem, name, version, file, kind }.Any(value => value.Contains("[REDACTED", StringComparison.OrdinalIgnoreCase)) ||
-                    version is "referência não exportada" or "não resolvida" ||
-                    (ecosystem == "npm" ? kind is not ("dependencies" or "devDependencies" or "peerDependencies" or "optionalDependencies") : kind != "PackageReference")) return false;
+                    version is ManifestParsers.NotExported or ManifestParsers.Unresolved || !ManifestParsers.ValidKind(ecosystem, kind)) return false;
                 list.Add(new Dependency(ecosystem, name, version, file, kind));
             }
             if (list.Select(Key).Distinct().Count() != list.Count) { issue = "declarações ambíguas com a mesma chave de pacote/arquivo/seção."; return false; }

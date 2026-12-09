@@ -1,7 +1,5 @@
-using System.Text.Json;
-using System.Text.RegularExpressions;
+﻿using System.Text.Json;
 using System.Xml;
-using System.Xml.Linq;
 using Sentinel.Contracts;
 
 namespace Sentinel.PluginHost.Checks;
@@ -18,53 +16,46 @@ public sealed class SourceInventoryCheck : IIsolatedCheck
         var unparsedKeys = new HashSet<string>(StringComparer.Ordinal);
         void MarkUnparsed(string file) { if (unparsedKeys.Add(file)) unparsed.Add(file); }
         string Relative(string file) => Path.GetRelativePath(request.SourceRoot, file).Replace('\\', '/');
-        static string SafeVersion(string value) => Regex.IsMatch(value, "^[v0-9A-Za-z.*^~<>|= +_-]{1,100}$") ? value : "referência não exportada";
-        static bool Package(string name) => Regex.IsMatch(name, "^(@[A-Za-z0-9_.-]+/)?[A-Za-z0-9_.-]{1,150}$");
+        var perEcosystem = new SortedDictionary<string, int>(StringComparer.Ordinal);
+        var rootFull = Path.GetFullPath(request.SourceRoot).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+        var queue = new Queue<(string File, Func<string, ManifestParsers.Result> Adapter)>();
+        var queued = new HashSet<string>(StringComparer.Ordinal);
         foreach (var file in files)
         {
-            ct.ThrowIfCancellationRequested(); var name = Path.GetFileName(file); var relative = Relative(file);
-            if (name == "package.json")
+            var relative = Relative(file);
+            var adapter = ManifestParsers.AdapterFor(relative);
+            if (adapter is not null) { queue.Enqueue((file, adapter)); queued.Add(Path.GetFullPath(file)); }
+            else if (ManifestParsers.KnownWithoutAdapter(Path.GetFileName(file))) MarkUnparsed(relative);
+        }
+        while (queue.Count > 0)
+        {
+            ct.ThrowIfCancellationRequested();
+            var (file, adapter) = queue.Dequeue(); var relative = Relative(file);
+            ManifestParsers.Result result;
+            try { result = adapter(await File.ReadAllTextAsync(file, ct)); }
+            catch (Exception ex) when (ex is JsonException or InvalidOperationException or XmlException or FormatException or ArgumentException) { MarkUnparsed(relative); continue; }
+            if (result.Issues.Count > 0) MarkUnparsed(relative);
+            // "-r outro.txt": o arquivo incluído é lido pelo mesmo adaptador mesmo que o nome não seja reconhecido.
+            // Inclusão que sai do snapshot ou aponta para arquivo ausente deixa o manifesto incompleto.
+            foreach (var include in result.Includes ?? [])
             {
-                try {
-                    using var json = JsonDocument.Parse(await File.ReadAllTextAsync(file, ct), new JsonDocumentOptions { MaxDepth = 32 });
-                    if (json.RootElement.ValueKind != JsonValueKind.Object || json.RootElement.EnumerateObject().GroupBy(property => property.Name).Any(group => group.Count() != 1))
-                        throw new JsonException("Manifesto ambíguo ou inválido.");
-                    foreach (var kind in new[] { "dependencies", "devDependencies", "peerDependencies", "optionalDependencies" })
-                        if (json.RootElement.TryGetProperty(kind, out var packages))
-                        {
-                            if (packages.ValueKind != JsonValueKind.Object) { MarkUnparsed(relative); continue; }
-                            if (packages.EnumerateObject().GroupBy(property => property.Name).Any(group => group.Count() != 1)) MarkUnparsed(relative);
-                            foreach (var package in packages.EnumerateObject())
-                            {
-                                if (!Package(package.Name) || package.Value.ValueKind != JsonValueKind.String) { MarkUnparsed(relative); continue; }
-                                dependencyCount++; if (dependencies.Count < 100) dependencies.Add(new { ecosystem = "npm", name = package.Name, declaredVersion = SafeVersion(package.Value.GetString()!), kind, file = relative });
-                            }
-                        }
-                    parsed++;
-                } catch (Exception ex) when (ex is JsonException or InvalidOperationException) { MarkUnparsed(relative); }
+                var target = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(file)!, include));
+                if (!target.StartsWith(rootFull, StringComparison.Ordinal) || !File.Exists(target)) { MarkUnparsed(relative); continue; }
+                if (queued.Add(target)) queue.Enqueue((target, ManifestParsers.Requirements));
             }
-            else if (name.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase))
+            parsed++;
+            foreach (var item in result.Dependencies)
             {
-                try {
-                    using var reader = XmlReader.Create(file, new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null, MaxCharactersInDocument = SourceArchivePolicy.MaximumFileBytes });
-                    var document = XDocument.Load(reader);
-                    foreach (var item in document.Descendants().Where(e => e.Name.LocalName == "PackageReference"))
-                    {
-                        var package = item.Attribute("Include")?.Value ?? item.Attribute("Update")?.Value;
-                        var version = item.Attribute("Version")?.Value ?? item.Elements().FirstOrDefault(e => e.Name.LocalName == "Version")?.Value ?? "não resolvida";
-                        if (package is not null && Package(package)) { dependencyCount++; if (dependencies.Count < 100) dependencies.Add(new { ecosystem = "NuGet", name = package, declaredVersion = SafeVersion(version), kind = "PackageReference", file = relative }); }
-                        else MarkUnparsed(relative);
-                    }
-                    parsed++;
-                } catch (XmlException) { MarkUnparsed(relative); }
+                dependencyCount++;
+                perEcosystem[item.Ecosystem] = perEcosystem.GetValueOrDefault(item.Ecosystem) + 1;
+                if (dependencies.Count < 100) dependencies.Add(new { ecosystem = item.Ecosystem, name = item.Name, declaredVersion = item.Version, kind = item.Kind, file = relative });
             }
-            else if (name is "requirements.txt" or "pyproject.toml" or "Cargo.toml" or "go.mod" or "pom.xml" or "build.gradle" or "composer.json" or "Gemfile" or "Directory.Packages.props") MarkUnparsed(relative);
         }
         var unparsedCount = unparsed.Count;
-        string Describe() => JsonSerializer.Serialize(new { kind = "source-inventory-v1", sourceSha256 = request.SourceSha256, fileCount = files.Length, extensions = extensions.Take(16), parsedManifests = parsed,
+        string Describe() => JsonSerializer.Serialize(new { kind = "source-inventory-v1", sourceSha256 = request.SourceSha256, fileCount = files.Length, extensions = extensions.Take(16), parsedManifests = parsed, ecosystems = perEcosystem,
             dependencies, dependencyCount, exportedDependencies = dependencies.Count, dependencyLimit = 100, unparsedManifests = unparsed.Take(30), unparsedCount,
             truncated = dependencies.Count < dependencyCount || unparsedCount > Math.Min(unparsed.Count, 30) || extensions.Length > 16,
-            limitations = new[] { "Classificação por extensão e leitura estruturada de package.json/csproj; sem build, restore, AST ou execução do alvo.", "Dependências declaradas, não resolvidas; transitivas/CVEs/licenças/uso real não avaliados. Máximo 100 declarações exportadas.", "Arquivos .gitleaksignore não materializados por política; o ZIP original e seu hash permanecem imutáveis." } });
+            limitations = new[] { "Classificação por extensão e leitura estruturada de manifestos (npm, NuGet, PyPI: requirements, pyproject, Pipfile); sem build, restore, resolução, rede ou execução do alvo.", "Dependências declaradas, não resolvidas; transitivas/CVEs/licenças/uso real não avaliados. Máximo 100 declarações exportadas.", "Arquivos .gitleaksignore não materializados por política; o ZIP original e seu hash permanecem imutáveis." } });
         var details = Describe();
         while (details.Length > 14000 && dependencies.Count > 0) { dependencies.RemoveAt(dependencies.Count - 1); details = Describe(); }
         while (details.Length > 14000 && unparsed.Count > 0) { unparsed.RemoveAt(unparsed.Count - 1); details = Describe(); }
