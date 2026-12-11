@@ -206,4 +206,104 @@ public sealed class DependencyManifestTests
     [InlineData("1.0\nnext")]
     public void Versao_com_url_caminho_ou_controle_nao_e_exportada(string raw)
         => Assert.Equal(ManifestParsers.NotExported, ManifestParsers.SafeVersion(raw));
+
+    // ---------------- Go ----------------
+
+    [Fact]
+    public void GoMod_le_require_indireto_replace_e_ignora_diretivas_sem_dependencia()
+    {
+        var result = Parse("go.mod", """
+            module example.com/svc
+
+            go 1.22
+            toolchain go1.22.3
+
+            require github.com/gin-gonic/gin v1.9.1
+
+            require (
+            	github.com/Azure/azure-sdk-for-go v68.0.0+incompatible
+            	golang.org/x/net v0.0.0-20231011162143-2f2b3a1e7f3c // indirect
+            	example.com/forked v1.0.0
+            	example.com/local v0.1.0
+            	example.com/pinned v1.2.0
+            )
+
+            replace example.com/forked => example.org/fork v1.0.5
+            replace example.com/local => ../local
+            replace example.com/pinned v1.2.0 => example.com/pinned v1.2.1
+
+            exclude golang.org/x/net v0.1.0
+            retract v0.9.0
+            """);
+        Assert.Empty(result.Issues);
+        Assert.Equal("v1.9.1", Version(result, "github.com/gin-gonic/gin", "require"));
+        Assert.Equal("v68.0.0+incompatible", Version(result, "github.com/Azure/azure-sdk-for-go"));
+        Assert.Equal("require-indirect", Assert.Single(result.Dependencies, item => item.Name == "golang.org/x/net").Kind);
+        Assert.Equal("replaced", Version(result, "example.com/forked", "require"));
+        Assert.Equal("v1.0.5", Version(result, "example.org/fork", "replace"));
+        Assert.Equal("local", Version(result, "example.com/local"));
+        Assert.Equal("=>v1.2.1", Version(result, "example.com/pinned"));
+        Assert.All(result.Dependencies, item => Assert.True(ManifestParsers.ValidKind("Go", item.Kind), item.Kind));
+    }
+
+    [Theory]
+    [InlineData("require (\n\texample.com/a v1.0.0\n")]
+    [InlineData("require example.com/a 1.0\n")]
+    [InlineData("unknown example.com/a\n")]
+    [InlineData("tool example.com/cmd/gen\n")]
+    public void GoMod_incompleto_ou_desconhecido_e_marcado(string content)
+        => Assert.NotEmpty(Parse("go.mod", "module example.com/x\n" + content).Issues);
+
+    // ---------------- crates.io ----------------
+
+    [Fact]
+    public void Cargo_le_secoes_alvos_renomeacao_workspace_e_referencias()
+    {
+        var result = Parse("Cargo.toml", """
+            [package]
+            name = "svc"
+            version = "0.1.0"
+
+            [dependencies]
+            serde = { version = "1.0", features = ["derive"] }
+            tokio = "1.37"
+            web = { package = "actix-web", version = "4" }
+            internal = { git = "https://example.invalid/internal.git", branch = "main" }
+            shared = { path = "../shared" }
+            common = { workspace = true }
+
+            [dependencies.reqwest]
+            version = "0.12"
+            default-features = false
+
+            [dev-dependencies]
+            proptest = "1"
+
+            [build_dependencies]
+            cc = "1.0"
+
+            [target.'cfg(windows)'.dependencies]
+            winapi = "0.3"
+
+            [target."cfg(target_os = \"linux\")".dependencies]
+            nix = "0.28"
+
+            [workspace.dependencies]
+            anyhow = "1"
+            """);
+        Assert.Empty(result.Issues);
+        Assert.Equal("1.0", Version(result, "serde", "dependencies"));
+        Assert.Equal("4", Version(result, "actix-web", "dependencies"));
+        Assert.DoesNotContain(result.Dependencies, item => item.Name == "web");
+        Assert.Equal("vcs", Version(result, "internal"));
+        Assert.Equal("local", Version(result, "shared"));
+        Assert.Equal("workspace", Version(result, "common"));
+        Assert.Equal("0.12", Version(result, "reqwest"));
+        Assert.Equal("1", Version(result, "proptest", "dev-dependencies"));
+        Assert.Equal("1.0", Version(result, "cc", "build-dependencies"));
+        Assert.Equal("target-dependencies:cfg-windows", Assert.Single(result.Dependencies, item => item.Name == "winapi").Kind);
+        Assert.Equal("target-dependencies:cfg-target_os-linux", Assert.Single(result.Dependencies, item => item.Name == "nix").Kind);
+        Assert.Equal("1", Version(result, "anyhow", "workspace"));
+        Assert.All(result.Dependencies, item => Assert.True(ManifestParsers.ValidKind("crates.io", item.Kind), item.Kind));
+    }
 }

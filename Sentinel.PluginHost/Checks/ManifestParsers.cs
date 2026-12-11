@@ -28,7 +28,7 @@ public static partial class ManifestParsers
 
     public const string Unresolved = "não resolvida";
     public const string NotExported = "referência não exportada";
-    public static readonly string[] Ecosystems = ["npm", "NuGet", "PyPI"];
+    public static readonly string[] Ecosystems = ["npm", "NuGet", "PyPI", "Go", "crates.io"];
 
     // Nome do arquivo → adaptador, ou null se o arquivo não é manifesto conhecido.
     public static Func<string, Result>? AdapterFor(string relativePath)
@@ -38,13 +38,15 @@ public static partial class ManifestParsers
         if (name.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase)) return MsBuildProject;
         if (name == "pyproject.toml") return PyProject;
         if (name == "Pipfile") return Pipfile;
+        if (name == "go.mod") return GoMod;
+        if (name == "Cargo.toml") return CargoManifest;
         if (IsRequirementsFile(relativePath)) return Requirements;
         return null;
     }
 
     // Manifestos reconhecidos pelo nome para os quais ainda não há adaptador: aparecem como não lidos.
     public static bool KnownWithoutAdapter(string fileName) =>
-        fileName is "Cargo.toml" or "go.mod" or "pom.xml" or "build.gradle" or "build.gradle.kts" or "composer.json" or "Gemfile" or "Directory.Packages.props" or "packages.config";
+        fileName is "pom.xml" or "build.gradle" or "build.gradle.kts" or "composer.json" or "Gemfile" or "Directory.Packages.props" or "packages.config";
 
     public static bool IsRequirementsFile(string relativePath)
     {
@@ -67,6 +69,8 @@ public static partial class ManifestParsers
         "npm" => NpmName().IsMatch(name),
         "NuGet" => NuGetName().IsMatch(name),
         "PyPI" => PyPiName().IsMatch(name),
+        "Go" => name.Length <= 300 && GoModulePath().IsMatch(name) && !name.Contains("..", StringComparison.Ordinal),
+        "crates.io" => CrateName().IsMatch(name),
         _ => false,
     };
 
@@ -76,6 +80,9 @@ public static partial class ManifestParsers
         "npm" => kind is "dependencies" or "devDependencies" or "peerDependencies" or "optionalDependencies",
         "NuGet" => kind is "PackageReference",
         "PyPI" => kind is "requirements" or "project" or "poetry" or "packages" or "dev-packages" || GroupKind().IsMatch(kind) && kind.Split(':')[0] is "optional" or "group" or "poetry-group" or "pdm-dev",
+        "Go" => kind is "require" or "require-indirect" or "replace",
+        "crates.io" => kind is "dependencies" or "dev-dependencies" or "build-dependencies" or "workspace"
+            || GroupKind().IsMatch(kind) && kind.Split(':')[0] is "target-dependencies" or "target-dev-dependencies" or "target-build-dependencies",
         _ => false,
     };
 
