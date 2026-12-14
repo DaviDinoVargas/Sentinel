@@ -306,4 +306,214 @@ public sealed class DependencyManifestTests
         Assert.Equal("1", Version(result, "anyhow", "workspace"));
         Assert.All(result.Dependencies, item => Assert.True(ManifestParsers.ValidKind("crates.io", item.Kind), item.Kind));
     }
+
+    // ---------------- Maven / Gradle ----------------
+
+    [Fact]
+    public void Pom_le_parent_scopes_gestao_bom_plugins_profiles_e_propriedades()
+    {
+        var result = Parse("pom.xml", """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <project xmlns="http://maven.apache.org/POM/4.0.0">
+              <modelVersion>4.0.0</modelVersion>
+              <parent>
+                <groupId>org.springframework.boot</groupId>
+                <artifactId>spring-boot-starter-parent</artifactId>
+                <version>3.2.5</version>
+              </parent>
+              <groupId>com.example</groupId>
+              <artifactId>svc</artifactId>
+              <version>1.4.0</version>
+              <properties>
+                <jackson.version>2.17.0</jackson.version>
+                <jackson.alias>${jackson.version}</jackson.alias>
+              </properties>
+              <dependencyManagement>
+                <dependencies>
+                  <dependency>
+                    <groupId>software.amazon.awssdk</groupId>
+                    <artifactId>bom</artifactId>
+                    <version>2.25.0</version>
+                    <type>pom</type>
+                    <scope>import</scope>
+                  </dependency>
+                  <dependency>
+                    <groupId>com.google.guava</groupId>
+                    <artifactId>guava</artifactId>
+                    <version>33.1.0-jre</version>
+                  </dependency>
+                </dependencies>
+              </dependencyManagement>
+              <dependencies>
+                <dependency>
+                  <groupId>com.fasterxml.jackson.core</groupId>
+                  <artifactId>jackson-databind</artifactId>
+                  <version>${jackson.alias}</version>
+                </dependency>
+                <dependency>
+                  <groupId>com.google.guava</groupId>
+                  <artifactId>guava</artifactId>
+                </dependency>
+                <dependency>
+                  <groupId>org.springframework.boot</groupId>
+                  <artifactId>spring-boot-starter-web</artifactId>
+                </dependency>
+                <dependency>
+                  <groupId>${project.groupId}</groupId>
+                  <artifactId>svc-core</artifactId>
+                  <version>${project.version}</version>
+                  <classifier>tests</classifier>
+                  <scope>test</scope>
+                </dependency>
+                <dependency>
+                  <groupId>org.example</groupId>
+                  <artifactId>from-ci</artifactId>
+                  <version>${revision}</version>
+                </dependency>
+                <dependency>
+                  <groupId>org.example</groupId>
+                  <artifactId>ranged</artifactId>
+                  <version>[1.0,2.0)</version>
+                  <scope>runtime</scope>
+                </dependency>
+              </dependencies>
+              <build>
+                <plugins>
+                  <plugin>
+                    <artifactId>maven-surefire-plugin</artifactId>
+                    <version>3.2.5</version>
+                  </plugin>
+                </plugins>
+              </build>
+              <profiles>
+                <profile>
+                  <id>ci</id>
+                  <dependencies>
+                    <dependency>
+                      <groupId>org.jacoco</groupId>
+                      <artifactId>org.jacoco.agent</artifactId>
+                      <version>0.8.12</version>
+                      <scope>test</scope>
+                    </dependency>
+                  </dependencies>
+                </profile>
+              </profiles>
+            </project>
+            """);
+        Assert.Empty(result.Issues);
+        Assert.Equal("3.2.5", Version(result, "org.springframework.boot:spring-boot-starter-parent", "parent"));
+        Assert.Equal("2.25.0", Version(result, "software.amazon.awssdk:bom", "import"));
+        Assert.Equal("33.1.0-jre", Version(result, "com.google.guava:guava", "management"));
+        Assert.Equal("2.17.0", Version(result, "com.fasterxml.jackson.core:jackson-databind", "compile"));
+        Assert.Equal("33.1.0-jre", Version(result, "com.google.guava:guava", "compile"));
+        Assert.Equal("managed", Version(result, "org.springframework.boot:spring-boot-starter-web", "compile"));
+        Assert.Equal("1.4.0", Version(result, "com.example:svc-core", "test:tests"));
+        Assert.Equal(ManifestParsers.Unresolved, Version(result, "org.example:from-ci"));
+        Assert.Equal("[1.0,2.0)", Version(result, "org.example:ranged", "runtime"));
+        Assert.Equal("3.2.5", Version(result, "org.apache.maven.plugins:maven-surefire-plugin", "plugin"));
+        Assert.Equal("0.8.12", Version(result, "org.jacoco:org.jacoco.agent", "profile-test:ci"));
+        Assert.All(result.Dependencies, item => Assert.True(ManifestParsers.ValidKind("Maven", item.Kind), item.Kind));
+    }
+
+    [Fact]
+    public void Gradle_kotlin_le_dependencias_plataforma_mapa_variaveis_e_plugins()
+    {
+        var result = Parse("build.gradle.kts", """
+            plugins {
+                id("org.springframework.boot") version "3.2.5"
+                id("io.spring.dependency-management") version "1.1.4" apply false
+                kotlin("jvm") version "1.9.23"
+                `java-library`
+                alias(libs.plugins.detekt)
+            }
+
+            val ktorVersion = "2.3.10"
+            // implementation("commented:out:1.0")
+
+            dependencies {
+                implementation(platform("org.springframework.cloud:spring-cloud-dependencies:2023.0.1"))
+                implementation("io.ktor:ktor-server-core:$ktorVersion")
+                implementation("org.postgresql:postgresql:42.7.3") {
+                    exclude(group = "org.checkerframework")
+                }
+                implementation(group = "com.squareup.okhttp3", name = "okhttp", version = "4.12.0")
+                implementation(kotlin("stdlib"))
+                implementation(libs.jackson.databind)
+                implementation(project(":core"))
+                runtimeOnly("org.example:native:1.0:linux-x86_64")
+                testImplementation("org.junit.jupiter:junit-jupiter")
+                compileOnly("org.example:undefined:$missingVersion")
+                constraints {
+                    implementation("org.yaml:snakeyaml:2.2")
+                }
+            }
+            """);
+        Assert.Empty(result.Issues);
+        Assert.Equal("3.2.5", Version(result, "org.springframework.boot:org.springframework.boot.gradle.plugin", "gradle-plugin"));
+        Assert.Equal("1.1.4", Version(result, "io.spring.dependency-management:io.spring.dependency-management.gradle.plugin"));
+        Assert.Equal("1.9.23", Version(result, "org.jetbrains.kotlin.jvm:org.jetbrains.kotlin.jvm.gradle.plugin"));
+        Assert.Equal("2023.0.1", Version(result, "org.springframework.cloud:spring-cloud-dependencies", "gradle:implementation.platform"));
+        Assert.Equal("2.3.10", Version(result, "io.ktor:ktor-server-core", "gradle:implementation"));
+        Assert.Equal("42.7.3", Version(result, "org.postgresql:postgresql"));
+        Assert.Equal("4.12.0", Version(result, "com.squareup.okhttp3:okhttp"));
+        Assert.Equal("managed", Version(result, "org.jetbrains.kotlin:kotlin-stdlib"));
+        Assert.Equal("1.0", Version(result, "org.example:native", "gradle:runtimeOnly.linux-x86_64"));
+        Assert.Equal("managed", Version(result, "org.junit.jupiter:junit-jupiter", "gradle:testImplementation"));
+        Assert.Equal(ManifestParsers.Unresolved, Version(result, "org.example:undefined"));
+        Assert.DoesNotContain(result.Dependencies, item => item.Name.StartsWith("commented", StringComparison.Ordinal) || item.Name.Contains("snakeyaml", StringComparison.Ordinal));
+        Assert.All(result.Dependencies, item => Assert.True(ManifestParsers.ValidKind("Maven", item.Kind), item.Kind));
+    }
+
+    [Fact]
+    public void Gradle_groovy_le_notacao_curta_e_mapa_e_marca_o_que_nao_entende()
+    {
+        var result = Parse("build.gradle", """
+            buildscript {
+                dependencies {
+                    classpath 'com.android.tools.build:gradle:8.3.2'
+                }
+            }
+            ext.retrofitVersion = '2.11.0'
+            dependencies {
+                implementation "com.squareup.retrofit2:retrofit:${retrofitVersion}"
+                api group: 'org.slf4j', name: 'slf4j-api', version: '2.0.13'
+                implementation fileTree(dir: 'libs', include: ['*.jar'])
+                if (useExtra) { implementation 'x:y:1' }
+            }
+            """);
+        Assert.Equal("8.3.2", Version(result, "com.android.tools.build:gradle", "gradle:classpath"));
+        Assert.Equal("2.11.0", Version(result, "com.squareup.retrofit2:retrofit"));
+        Assert.Equal("2.0.13", Version(result, "org.slf4j:slf4j-api", "gradle:api"));
+        Assert.Equal(2, result.Issues.Count);
+    }
+
+    [Fact]
+    public void Catalogo_de_versoes_resolve_referencias_e_formas_rich()
+    {
+        var result = Parse("gradle/libs.versions.toml", """
+            [versions]
+            jackson = "2.17.0"
+            okhttp = { strictly = "4.12.0" }
+
+            [libraries]
+            jackson-databind = { module = "com.fasterxml.jackson.core:jackson-databind", version.ref = "jackson" }
+            okhttp = { group = "com.squareup.okhttp3", name = "okhttp", version.ref = "okhttp" }
+            guava = "com.google.guava:guava:33.1.0-jre"
+            bom-managed = { module = "org.example:managed" }
+
+            [bundles]
+            json = ["jackson-databind"]
+
+            [plugins]
+            detekt = { id = "io.gitlab.arturbosch.detekt", version = "1.23.6" }
+            ksp = "com.google.devtools.ksp:1.9.23-1.0.20"
+            """);
+        Assert.Empty(result.Issues);
+        Assert.Equal("2.17.0", Version(result, "com.fasterxml.jackson.core:jackson-databind", "catalog"));
+        Assert.Equal("!!4.12.0", Version(result, "com.squareup.okhttp3:okhttp"));
+        Assert.Equal("33.1.0-jre", Version(result, "com.google.guava:guava"));
+        Assert.Equal("managed", Version(result, "org.example:managed"));
+        Assert.Equal("1.23.6", Version(result, "io.gitlab.arturbosch.detekt:io.gitlab.arturbosch.detekt.gradle.plugin", "catalog-plugin"));
+        Assert.Equal("1.9.23-1.0.20", Version(result, "com.google.devtools.ksp:com.google.devtools.ksp.gradle.plugin"));
+    }
 }

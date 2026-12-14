@@ -28,7 +28,7 @@ public static partial class ManifestParsers
 
     public const string Unresolved = "não resolvida";
     public const string NotExported = "referência não exportada";
-    public static readonly string[] Ecosystems = ["npm", "NuGet", "PyPI", "Go", "crates.io"];
+    public static readonly string[] Ecosystems = ["npm", "NuGet", "PyPI", "Go", "crates.io", "Maven"];
 
     // Nome do arquivo → adaptador, ou null se o arquivo não é manifesto conhecido.
     public static Func<string, Result>? AdapterFor(string relativePath)
@@ -40,13 +40,16 @@ public static partial class ManifestParsers
         if (name == "Pipfile") return Pipfile;
         if (name == "go.mod") return GoMod;
         if (name == "Cargo.toml") return CargoManifest;
+        if (name == "pom.xml") return MavenPom;
+        if (name is "build.gradle" or "build.gradle.kts") return GradleBuild;
+        if (name.EndsWith(".versions.toml", StringComparison.Ordinal)) return VersionCatalog;
         if (IsRequirementsFile(relativePath)) return Requirements;
         return null;
     }
 
     // Manifestos reconhecidos pelo nome para os quais ainda não há adaptador: aparecem como não lidos.
     public static bool KnownWithoutAdapter(string fileName) =>
-        fileName is "pom.xml" or "build.gradle" or "build.gradle.kts" or "composer.json" or "Gemfile" or "Directory.Packages.props" or "packages.config";
+        fileName is "composer.json" or "Gemfile" or "Directory.Packages.props" or "packages.config";
 
     public static bool IsRequirementsFile(string relativePath)
     {
@@ -71,6 +74,7 @@ public static partial class ManifestParsers
         "PyPI" => PyPiName().IsMatch(name),
         "Go" => name.Length <= 300 && GoModulePath().IsMatch(name) && !name.Contains("..", StringComparison.Ordinal),
         "crates.io" => CrateName().IsMatch(name),
+        "Maven" => MavenName().IsMatch(name),
         _ => false,
     };
 
@@ -83,6 +87,7 @@ public static partial class ManifestParsers
         "Go" => kind is "require" or "require-indirect" or "replace",
         "crates.io" => kind is "dependencies" or "dev-dependencies" or "build-dependencies" or "workspace"
             || GroupKind().IsMatch(kind) && kind.Split(':')[0] is "target-dependencies" or "target-dev-dependencies" or "target-build-dependencies",
+        "Maven" => ValidMavenKind(kind),
         _ => false,
     };
 
@@ -346,7 +351,7 @@ public static partial class ManifestParsers
         return index >= 0 ? line[..index] : line;
     }
 
-    [GeneratedRegex(@"\A[v0-9A-Za-z.*^~<>|=!,:@ +_-]{1,100}\z")] private static partial Regex SafeVersionPattern();
+    [GeneratedRegex(@"\A[v0-9A-Za-z.*^~<>|=!,:@ +_()\[\]-]{1,100}\z")] private static partial Regex SafeVersionPattern();
     [GeneratedRegex(@"\A(@[A-Za-z0-9_.-]+/)?[A-Za-z0-9_.-]{1,150}\z")] private static partial Regex NpmName();
     [GeneratedRegex(@"\A[A-Za-z0-9_.-]{1,150}\z")] private static partial Regex NuGetName();
     [GeneratedRegex(@"\A[A-Za-z0-9](?:[A-Za-z0-9._-]{0,148}[A-Za-z0-9])?\z")] private static partial Regex PyPiName();
