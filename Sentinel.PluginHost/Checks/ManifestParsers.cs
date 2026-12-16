@@ -28,14 +28,19 @@ public static partial class ManifestParsers
 
     public const string Unresolved = "não resolvida";
     public const string NotExported = "referência não exportada";
-    public static readonly string[] Ecosystems = ["npm", "NuGet", "PyPI", "Go", "crates.io", "Maven"];
+    public static readonly string[] Ecosystems = ["npm", "NuGet", "PyPI", "Go", "crates.io", "Maven", "Packagist", "RubyGems"];
 
     // Nome do arquivo → adaptador, ou null se o arquivo não é manifesto conhecido.
     public static Func<string, Result>? AdapterFor(string relativePath)
     {
         var name = Path.GetFileName(relativePath);
         if (name == "package.json") return Npm;
-        if (name.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase)) return MsBuildProject;
+        if (IsMsBuildProject(name)) return MsBuildProject;
+        if (name == "Directory.Packages.props") return CentralPackages;
+        if (name == "packages.config") return PackagesConfig;
+        if (name == "composer.json") return Composer;
+        if (name is "Gemfile" or "gems.rb") return Gemfile;
+        if (name.EndsWith(".gemspec", StringComparison.Ordinal)) return Gemspec;
         if (name == "pyproject.toml") return PyProject;
         if (name == "Pipfile") return Pipfile;
         if (name == "go.mod") return GoMod;
@@ -49,7 +54,7 @@ public static partial class ManifestParsers
 
     // Manifestos reconhecidos pelo nome para os quais ainda não há adaptador: aparecem como não lidos.
     public static bool KnownWithoutAdapter(string fileName) =>
-        fileName is "composer.json" or "Gemfile" or "Directory.Packages.props" or "packages.config";
+        fileName is "Package.swift" or "pubspec.yaml" or "mix.exs" or "project.clj" or "deps.edn" or "build.sbt" or "stack.yaml" or "cabal.project" or "conanfile.txt" or "vcpkg.json" or "environment.yml";
 
     public static bool IsRequirementsFile(string relativePath)
     {
@@ -75,6 +80,8 @@ public static partial class ManifestParsers
         "Go" => name.Length <= 300 && GoModulePath().IsMatch(name) && !name.Contains("..", StringComparison.Ordinal),
         "crates.io" => CrateName().IsMatch(name),
         "Maven" => MavenName().IsMatch(name),
+        "Packagist" => name.Length <= 200 && PackagistName().IsMatch(name),
+        "RubyGems" => GemName().IsMatch(name),
         _ => false,
     };
 
@@ -82,12 +89,14 @@ public static partial class ManifestParsers
     public static bool ValidKind(string ecosystem, string kind) => ecosystem switch
     {
         "npm" => kind is "dependencies" or "devDependencies" or "peerDependencies" or "optionalDependencies",
-        "NuGet" => kind is "PackageReference",
+        "NuGet" => kind is "PackageReference" or "GlobalPackageReference" or "PackageVersion" or "packages.config",
         "PyPI" => kind is "requirements" or "project" or "poetry" or "packages" or "dev-packages" || GroupKind().IsMatch(kind) && kind.Split(':')[0] is "optional" or "group" or "poetry-group" or "pdm-dev",
         "Go" => kind is "require" or "require-indirect" or "replace",
         "crates.io" => kind is "dependencies" or "dev-dependencies" or "build-dependencies" or "workspace"
             || GroupKind().IsMatch(kind) && kind.Split(':')[0] is "target-dependencies" or "target-dev-dependencies" or "target-build-dependencies",
         "Maven" => ValidMavenKind(kind),
+        "Packagist" => kind is "require" or "require-dev",
+        "RubyGems" => kind is "default" or "gemspec-runtime" or "gemspec-development" || GroupKind().IsMatch(kind) && kind.StartsWith("group:", StringComparison.Ordinal),
         _ => false,
     };
 
@@ -112,22 +121,6 @@ public static partial class ManifestParsers
                 if (!ValidName("npm", package.Name) || package.Value.ValueKind != JsonValueKind.String) { issues.Add($"{kind}: entrada inválida"); continue; }
                 found.Add(new("npm", package.Name, SafeVersion(package.Value.GetString()!), kind));
             }
-        }
-        return new(found, issues);
-    }
-
-    // ---------------- NuGet (.csproj) ----------------
-
-    private static Result MsBuildProject(string content)
-    {
-        var found = new List<Declared>(); var issues = new List<string>();
-        var document = LoadXml(content);
-        foreach (var item in document.Descendants().Where(e => e.Name.LocalName == "PackageReference"))
-        {
-            var package = item.Attribute("Include")?.Value ?? item.Attribute("Update")?.Value;
-            var version = item.Attribute("Version")?.Value ?? item.Elements().FirstOrDefault(e => e.Name.LocalName == "Version")?.Value ?? Unresolved;
-            if (package is not null && ValidName("NuGet", package)) found.Add(new("NuGet", package, version == Unresolved ? Unresolved : SafeVersion(version), "PackageReference"));
-            else issues.Add("PackageReference sem nome válido");
         }
         return new(found, issues);
     }

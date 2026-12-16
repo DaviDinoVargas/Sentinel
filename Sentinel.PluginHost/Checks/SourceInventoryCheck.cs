@@ -20,6 +20,7 @@ public sealed class SourceInventoryCheck : IIsolatedCheck
         var rootFull = Path.GetFullPath(request.SourceRoot).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
         var queue = new Queue<(string File, Func<string, ManifestParsers.Result> Adapter)>();
         var queued = new HashSet<string>(StringComparer.Ordinal);
+        var collected = new List<(ManifestParsers.Declared Item, string File)>();
         foreach (var file in files)
         {
             var relative = Relative(file);
@@ -44,18 +45,21 @@ public sealed class SourceInventoryCheck : IIsolatedCheck
                 if (queued.Add(target)) queue.Enqueue((target, ManifestParsers.Requirements));
             }
             parsed++;
-            foreach (var item in result.Dependencies)
-            {
-                dependencyCount++;
-                perEcosystem[item.Ecosystem] = perEcosystem.GetValueOrDefault(item.Ecosystem) + 1;
-                if (dependencies.Count < 100) dependencies.Add(new { ecosystem = item.Ecosystem, name = item.Name, declaredVersion = item.Version, kind = item.Kind, file = relative });
-            }
+            foreach (var item in result.Dependencies) collected.Add((item, relative));
+        }
+        // NuGet Central Package Management: PackageReference sem versão recebe a do Directory.Packages.props.
+        var (resolvedItems, unresolvedCentral) = ManifestParsers.ResolveCentralVersions(collected);
+        foreach (var (item, relative) in resolvedItems)
+        {
+            dependencyCount++;
+            perEcosystem[item.Ecosystem] = perEcosystem.GetValueOrDefault(item.Ecosystem) + 1;
+            if (dependencies.Count < 100) dependencies.Add(new { ecosystem = item.Ecosystem, name = item.Name, declaredVersion = item.Version, kind = item.Kind, file = relative });
         }
         var unparsedCount = unparsed.Count;
-        string Describe() => JsonSerializer.Serialize(new { kind = "source-inventory-v1", sourceSha256 = request.SourceSha256, fileCount = files.Length, extensions = extensions.Take(16), parsedManifests = parsed, ecosystems = perEcosystem,
+        string Describe() => JsonSerializer.Serialize(new { kind = "source-inventory-v1", sourceSha256 = request.SourceSha256, fileCount = files.Length, extensions = extensions.Take(16), parsedManifests = parsed, ecosystems = perEcosystem, projectsWithoutCentralVersion = unresolvedCentral.Count,
             dependencies, dependencyCount, exportedDependencies = dependencies.Count, dependencyLimit = 100, unparsedManifests = unparsed.Take(30), unparsedCount,
             truncated = dependencies.Count < dependencyCount || unparsedCount > Math.Min(unparsed.Count, 30) || extensions.Length > 16,
-            limitations = new[] { "Classificação por extensão e leitura estruturada de manifestos (npm, NuGet, PyPI: requirements, pyproject, Pipfile); sem build, restore, resolução, rede ou execução do alvo.", "Dependências declaradas, não resolvidas; transitivas/CVEs/licenças/uso real não avaliados. Máximo 100 declarações exportadas.", "Arquivos .gitleaksignore não materializados por política; o ZIP original e seu hash permanecem imutáveis." } });
+            limitations = new[] { "Classificação por extensão e leitura estruturada de manifestos (npm, NuGet com gestão central, PyPI, Go, crates.io, Maven/Gradle, Packagist, RubyGems); sem build, restore, resolução, rede ou execução do alvo. Gradle e Gemfile são programas: instrução não reconhecida marca o manifesto como não lido.", "Dependências declaradas, não resolvidas; transitivas/CVEs/licenças/uso real não avaliados. Máximo 100 declarações exportadas.", "Arquivos .gitleaksignore não materializados por política; o ZIP original e seu hash permanecem imutáveis." } });
         var details = Describe();
         while (details.Length > 14000 && dependencies.Count > 0) { dependencies.RemoveAt(dependencies.Count - 1); details = Describe(); }
         while (details.Length > 14000 && unparsed.Count > 0) { unparsed.RemoveAt(unparsed.Count - 1); details = Describe(); }

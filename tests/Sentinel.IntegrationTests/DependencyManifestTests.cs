@@ -516,4 +516,136 @@ public sealed class DependencyManifestTests
         Assert.Equal("1.23.6", Version(result, "io.gitlab.arturbosch.detekt:io.gitlab.arturbosch.detekt.gradle.plugin", "catalog-plugin"));
         Assert.Equal("1.9.23-1.0.20", Version(result, "com.google.devtools.ksp:com.google.devtools.ksp.gradle.plugin"));
     }
+
+    // ---------------- NuGet / Packagist / RubyGems ----------------
+
+    [Fact]
+    public void Csproj_resolve_propriedades_versionoverride_e_gestao_central_mais_proxima()
+    {
+        var project = Parse("src/Api/Api.csproj", """
+            <Project Sdk="Microsoft.NET.Sdk">
+              <PropertyGroup><SerilogVersion>3.1.1</SerilogVersion></PropertyGroup>
+              <ItemGroup>
+                <PackageReference Include="Serilog" Version="$(SerilogVersion)" />
+                <PackageReference Include="Polly" />
+                <PackageReference Include="Dapper" VersionOverride="2.1.35" />
+                <PackageReference Include="Missing.Central" />
+                <PackageReference Include="From.Outside" Version="$(NotHere)" />
+              </ItemGroup>
+            </Project>
+            """);
+        Assert.Empty(project.Issues);
+        Assert.Equal("3.1.1", Version(project, "Serilog"));
+        Assert.Equal("2.1.35", Version(project, "Dapper"));
+        Assert.Equal(ManifestParsers.Unresolved, Version(project, "Polly"));
+        Assert.Equal(ManifestParsers.Unresolved, Version(project, "From.Outside"));
+
+        var rootCentral = Parse("Directory.Packages.props", """
+            <Project>
+              <ItemGroup>
+                <PackageVersion Include="Polly" Version="7.0.0" />
+                <PackageVersion Include="Missing.Central" Version="1.0.0" />
+              </ItemGroup>
+            </Project>
+            """);
+        var nearestCentral = Parse("src/Directory.Packages.props", """
+            <Project>
+              <ItemGroup>
+                <PackageVersion Include="polly" Version="8.3.1" />
+                <GlobalPackageReference Include="Nerdbank.GitVersioning" Version="3.6.133" />
+              </ItemGroup>
+            </Project>
+            """);
+        Assert.Empty(rootCentral.Issues);
+        Assert.Equal("3.6.133", Version(nearestCentral, "Nerdbank.GitVersioning", "GlobalPackageReference"));
+
+        var items = project.Dependencies.Select(item => (item, "src/Api/Api.csproj"))
+            .Concat(rootCentral.Dependencies.Select(item => (item, "Directory.Packages.props")))
+            .Concat(nearestCentral.Dependencies.Select(item => (item, "src/Directory.Packages.props"))).ToList();
+        var (resolved, unresolved) = ManifestParsers.ResolveCentralVersions(items);
+        string Resolved(string name) => resolved.Single(entry => entry.File == "src/Api/Api.csproj" && entry.Item.Name == name).Item.Version;
+        Assert.Equal("8.3.1", Resolved("Polly"));
+        // Só o arquivo central mais próximo vale: o da raiz não completa o que falta no de src/.
+        Assert.Equal(ManifestParsers.Unresolved, Resolved("Missing.Central"));
+        Assert.Equal(["src/Api/Api.csproj"], unresolved);
+    }
+
+    [Fact]
+    public void Packages_config_e_lido_no_formato_legado()
+    {
+        var result = Parse("packages.config", "<?xml version=\"1.0\"?><packages><package id=\"Newtonsoft.Json\" version=\"13.0.3\" targetFramework=\"net48\" /></packages>");
+        Assert.Equal("13.0.3", Version(result, "Newtonsoft.Json", "packages.config"));
+    }
+
+    [Fact]
+    public void Composer_le_require_e_ignora_requisitos_de_plataforma()
+    {
+        var result = Parse("composer.json", """
+            {
+              "require": { "php": ">=8.2", "ext-json": "*", "laravel/framework": "^11.0", "Guzzlehttp/Guzzle": "^7.8 || ^8.0" },
+              "require-dev": { "phpunit/phpunit": "^11.1", "composer-runtime-api": "^2.2" }
+            }
+            """);
+        Assert.Empty(result.Issues);
+        Assert.Equal(3, result.Dependencies.Count);
+        Assert.Equal("^11.0", Version(result, "laravel/framework", "require"));
+        Assert.Equal("^7.8 || ^8.0", Version(result, "guzzlehttp/guzzle"));
+        Assert.Equal("^11.1", Version(result, "phpunit/phpunit", "require-dev"));
+    }
+
+    [Fact]
+    public void Gemfile_le_gems_grupos_opcoes_e_marca_ruby_arbitrario()
+    {
+        var result = Parse("Gemfile", """
+            source "https://rubygems.org"
+            ruby "3.3.0"
+            gemspec
+
+            gem "rails", "~> 7.1.3"
+            gem 'pg', '>= 0.18', '< 2.0'
+            gem "bootsnap", require: false
+            gem "internal", git: "https://example.invalid/internal.git", branch: "main"
+            gem "shared", path: "../shared"
+            gem "rspec-rails", group: [:development, :test]
+
+            group :development, :test do
+              gem "debug", platforms: %i[ mri windows ]
+            end
+
+            platforms :jruby do
+              gem "activerecord-jdbc-adapter"
+            end
+
+            if ENV["EXTRA"]
+              gem "extra"
+            end
+            """);
+        Assert.Equal("~> 7.1.3", Version(result, "rails", "default"));
+        Assert.Equal(">= 0.18, < 2.0", Version(result, "pg"));
+        Assert.Equal("*", Version(result, "bootsnap"));
+        Assert.Equal("vcs", Version(result, "internal"));
+        Assert.Equal("local", Version(result, "shared"));
+        Assert.Equal("group:development.test", Assert.Single(result.Dependencies, item => item.Name == "rspec-rails").Kind);
+        Assert.Equal("group:development.test", Assert.Single(result.Dependencies, item => item.Name == "debug").Kind);
+        Assert.Equal("default", Assert.Single(result.Dependencies, item => item.Name == "activerecord-jdbc-adapter").Kind);
+        // "if" e o "end" que o fecha não são DSL do Bundler.
+        Assert.Equal(2, result.Issues.Count);
+    }
+
+    [Fact]
+    public void Gemspec_le_dependencias_de_execucao_e_desenvolvimento()
+    {
+        var result = Parse("svc.gemspec", """
+            Gem::Specification.new do |spec|
+              spec.name = "svc"
+              spec.add_dependency "rack", "~> 3.0"
+              spec.add_runtime_dependency("concurrent-ruby", ">= 1.2", "< 2")
+              spec.add_development_dependency "rake"
+            end
+            """);
+        Assert.Empty(result.Issues);
+        Assert.Equal("~> 3.0", Version(result, "rack", "gemspec-runtime"));
+        Assert.Equal(">= 1.2, < 2", Version(result, "concurrent-ruby", "gemspec-runtime"));
+        Assert.Equal("*", Version(result, "rake", "gemspec-development"));
+    }
 }
