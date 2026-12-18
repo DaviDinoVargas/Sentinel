@@ -1,4 +1,4 @@
-using System.Text.Json;
+﻿using System.Text.Json;
 using Microsoft.Extensions.Options;
 using RabbitMQ.Client;
 using RabbitMQ.Client.Events;
@@ -231,34 +231,50 @@ public sealed class AuditWorker(
     // SUP-06: lê o inventário (SRC-INV-01) já checkpointado para a auditoria informada,
     // sempre via banco/evidência (nunca uma variável local do loop) — correto mesmo se o
     // worker atual estiver retomando uma execução após queda de um processo anterior.
+    // V61: o inventário vem em um relatório e, opcionalmente, em partes com a lista completa de declarações.
+    // Toda evidência do produtor precisa estar íntegra, sem truncamento e vinculada a esta auditoria e fonte;
+    // a montagem (SourceInventoryAssembler) recusa parte ausente, repetida ou de outra fonte.
     private async Task<string?> FindInventoryEvidenceAsync(Guid projectId, Guid auditId, CancellationToken ct, string pluginId = "sentinel.source.inventory")
     {
         var audit = store.FindAudit(auditId);
         if (audit?.ProjectId != projectId) return null;
         var matches = audit.Evidence.Where(item => item.Artifact?.SourcePluginId == pluginId).ToArray();
-        if (matches.Length != 1) return null;
-        var evidence = matches[0];
+        var maximumParts = RuntimeLimits.MaxResultBytes / 13_000;
+        if (matches.Length == 0 || matches.Length > maximumParts + 1) return null;
+        var binding = coordinator.Payload(auditId);
+        if (binding is not { Action: "source-analysis", Source: { } source } || binding.ProjectId != projectId || binding.AuditId != auditId || binding.ScopeId != audit.ScopeId ||
+            !Uri.TryCreate(binding.TargetUrl, UriKind.Absolute, out var boundTarget) || boundTarget != audit.TargetUri)
+            return null;
+        string? report = null;
+        var parts = new List<string>();
         try
         {
-            var verified = await artifacts.ReadAsync(projectId, auditId, evidence, ct);
-            if (!verified.IntegrityVerified || verified.Metadata.Truncated || verified.Metadata.SourcePluginId != pluginId) return null;
-            using var wrapper = JsonDocument.Parse(verified.Content);
-            if (!wrapper.RootElement.TryGetProperty("truncated", out var wrapperTruncated) || wrapperTruncated.ValueKind != JsonValueKind.False) return null;
-            if (!wrapper.RootElement.TryGetProperty("details", out var details) || details.ValueKind != JsonValueKind.String) return null;
-            var json = details.GetString();
-            using var inventory = JsonDocument.Parse(json!);
-            var binding = coordinator.Payload(auditId);
-            if (binding is not { Action: "source-analysis", Source: { } source } || binding.ProjectId != projectId || binding.AuditId != auditId || binding.ScopeId != audit.ScopeId ||
-                !Uri.TryCreate(binding.TargetUrl, UriKind.Absolute, out var boundTarget) || boundTarget != audit.TargetUri ||
-                inventory.RootElement.ValueKind != JsonValueKind.Object || !inventory.RootElement.TryGetProperty("sourceSha256", out var hash) ||
-                hash.ValueKind != JsonValueKind.String || hash.GetString() != source.Sha256) return null;
-            return json;
+            foreach (var evidence in matches)
+            {
+                var verified = await artifacts.ReadAsync(projectId, auditId, evidence, ct);
+                if (!verified.IntegrityVerified || verified.Metadata.Truncated || verified.Metadata.SourcePluginId != pluginId) return null;
+                using var wrapper = JsonDocument.Parse(verified.Content);
+                if (!wrapper.RootElement.TryGetProperty("truncated", out var wrapperTruncated) || wrapperTruncated.ValueKind != JsonValueKind.False) return null;
+                if (!wrapper.RootElement.TryGetProperty("details", out var details) || details.ValueKind != JsonValueKind.String) return null;
+                var json = details.GetString()!;
+                using var inventory = JsonDocument.Parse(json);
+                if (inventory.RootElement.ValueKind != JsonValueKind.Object || !inventory.RootElement.TryGetProperty("kind", out var kind) || kind.ValueKind != JsonValueKind.String) return null;
+                switch (kind.GetString())
+                {
+                    case SourceInventoryAssembler.ReportKind when report is null: report = json; break;
+                    case SourceInventoryAssembler.PartKind: parts.Add(json); break;
+                    default: return null;
+                }
+            }
         }
         catch (Exception exception) when (exception is InvalidOperationException or System.Security.Cryptography.CryptographicException or IOException or JsonException
             or Sentinel.Evidence.EvidenceExpiredException or Sentinel.Evidence.EvidenceStorageUnavailableException)
         {
             return null;
         }
+        if (report is null) return null;
+        var assembled = SourceInventoryAssembler.Assemble(report, parts, source.Sha256, maximumParts, RuntimeLimits.MaxResultBytes / 64);
+        return assembled.Json;
     }
 
     private async Task<InventoryAssemblyResult> FindOpenApiInventoryAsync(Guid projectId, Guid auditId, string expectedOrigin, CancellationToken ct)

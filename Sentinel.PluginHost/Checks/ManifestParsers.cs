@@ -27,6 +27,10 @@ public static partial class ManifestParsers
     public sealed record Result(IReadOnlyList<Declared> Dependencies, IReadOnlyList<string> Issues, IReadOnlyList<string>? Includes = null);
 
     public const string Unresolved = "não resolvida";
+    // Identifica o conjunto de adaptadores que produziu um inventário. O SUP-06 só compara inventários do mesmo
+    // conjunto: com leitores diferentes, uma "adição" pode ser apenas um manifesto que antes não era lido.
+    // Mudou um adaptador de forma que altere o que é exportado → mudar este valor.
+    public const string AdapterSet = "manifests-2026.12";
     public const string NotExported = "referência não exportada";
     public static readonly string[] Ecosystems = ["npm", "NuGet", "PyPI", "Go", "crates.io", "Maven", "Packagist", "RubyGems"];
 

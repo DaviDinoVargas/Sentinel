@@ -33,10 +33,14 @@ public sealed class SbomDiffCheck : IIsolatedCheck
                 [new PluginCheckResult(ControlId, "Inconclusive", summary, "NotAssessed", "Info")], [new PluginEvidenceRef(summary, "no-current-inventory")], []));
         }
 
-        if (!TryParse(request.CurrentSourceInventoryJson, out var current, out var currentIssue))
+        if (!TryParse(request.CurrentSourceInventoryJson, out var current, out var currentIssue, out var currentAdapters))
             return Unavailable(request, "Inventário atual: " + currentIssue);
-        if (!TryParse(request.PriorSourceInventoryJson, out var prior, out var priorIssue))
+        if (!TryParse(request.PriorSourceInventoryJson, out var prior, out var priorIssue, out var priorAdapters))
             return Unavailable(request, "Inventário anterior: " + priorIssue);
+        // Leitores diferentes exportam conjuntos diferentes (um manifesto antes ignorado passa a ser lido): a diferença
+        // seria do Sentinel, não da revisão. A primeira auditoria após atualizar os adaptadores fica sem comparação.
+        if (currentAdapters != priorAdapters)
+            return Unavailable(request, $"Inventários produzidos por conjuntos de adaptadores diferentes ({priorAdapters} → {currentAdapters}); a comparação atribuiria à revisão diferenças do leitor.");
         var currentByKey = current.ToDictionary(Key);
         var priorByKey = prior.ToDictionary(Key);
 
@@ -45,22 +49,41 @@ public sealed class SbomDiffCheck : IIsolatedCheck
         var changed = current.Where(item => priorByKey.TryGetValue(Key(item), out var previous) && previous.DeclaredVersion != item.DeclaredVersion)
             .Select(item => new { ecosystem = item.Ecosystem, name = item.Name, file = item.File, kind = item.Kind, from = priorByKey[Key(item)].DeclaredVersion, to = item.DeclaredVersion }).ToArray();
 
+        var ecosystems = current.Concat(prior).Select(item => item.Ecosystem).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
+        var scope = ecosystems.Length == 0 ? "sem declarações" : string.Join(", ", ecosystems);
         var summaryText = added.Length == 0 && removed.Length == 0 && changed.Length == 0
-            ? "Nenhuma diferença nas declarações npm/NuGet completas destas revisões. Não comprova igualdade de versões resolvidas ou dependências transitivas."
-            : $"{added.Length} adicionada(s), {removed.Length} removida(s), {changed.Length} com versão declarada alterada em relação à revisão anterior. Comparação das declarações npm/NuGet, não das versões resolvidas/transitivas.";
-        var evidence = JsonSerializer.Serialize(new
+            ? $"Nenhuma diferença nas declarações completas destas revisões ({scope}). Não comprova igualdade de versões resolvidas ou dependências transitivas."
+            : $"{added.Length} adicionada(s), {removed.Length} removida(s), {changed.Length} com versão declarada alterada em relação à revisão anterior ({scope}). Comparação das declarações, não das versões resolvidas/transitivas.";
+        object Entry(string change, Dependency item) => new { change, ecosystem = item.Ecosystem, name = item.Name, declaredVersion = item.DeclaredVersion, file = item.File, kind = item.Kind };
+        var entries = added.Select(item => Entry("added", item)).Concat(removed.Select(item => Entry("removed", item))).Concat(changed).ToList();
+        // Resumo com até 40 itens por categoria; a lista inteira segue em partes "sbom-diff-changes-v2" só quando não cabe.
+        var parts = new List<List<object>>();
+        string Summary(int take) => JsonSerializer.Serialize(new
         {
             kind = "sbom-diff-v1",
-            added = added.Select(item => new { ecosystem = item.Ecosystem, name = item.Name, declaredVersion = item.DeclaredVersion, file = item.File, kind = item.Kind }),
-            removed = removed.Select(item => new { ecosystem = item.Ecosystem, name = item.Name, declaredVersion = item.DeclaredVersion, file = item.File, kind = item.Kind }),
-            changed,
+            adapterSet = currentAdapters,
+            ecosystems,
+            addedCount = added.Length, removedCount = removed.Length, changedCount = changed.Length,
+            added = added.Take(take).Select(item => new { ecosystem = item.Ecosystem, name = item.Name, declaredVersion = item.DeclaredVersion, file = item.File, kind = item.Kind }),
+            removed = removed.Take(take).Select(item => new { ecosystem = item.Ecosystem, name = item.Name, declaredVersion = item.DeclaredVersion, file = item.File, kind = item.Kind }),
+            changed = changed.Take(take),
+            listsComplete = added.Length <= take && removed.Length <= take && changed.Length <= take,
+            changeParts = parts.Count,
             comparisonComplete = true,
             currentTruncated = false,
             priorTruncated = false,
-            limitation = "Compara declarações (package.json/csproj), não versões resolvidas/instaladas nem transitivas; herda os limites do SRC-INV-01 (até 100 declarações exportadas por execução).",
+            limitation = "Compara declarações dos manifestos suportados pelo SRC-INV-01 (mesmo conjunto de adaptadores nas duas revisões), não versões resolvidas/instaladas nem transitivas.",
         });
+        var take = 40;
+        var evidence = Summary(take);
+        while (evidence.Length > 14_000 && take > 0) { take /= 2; evidence = Summary(take); }
+        if (added.Length > take || removed.Length > take || changed.Length > take) { parts = Chunks(entries); evidence = Summary(take); }
+        var references = new List<PluginEvidenceRef> { new(summaryText, evidence) };
+        for (var index = 0; index < parts.Count; index++)
+            references.Add(new($"Diferenças de dependências — parte {index + 1}/{parts.Count}.",
+                JsonSerializer.Serialize(new { kind = "sbom-diff-changes-v2", chunk = index + 1, chunks = parts.Count, entries = parts[index] })));
         var control = new PluginCheckResult(ControlId, "Informational", summaryText, "Reproduced", "Info");
-        return Task.FromResult(new PluginExecutionResult(request.ContractVersion, PluginExecutionOutcome.Succeeded, [control], [new PluginEvidenceRef(evidence, evidence)], []));
+        return Task.FromResult(new PluginExecutionResult(request.ContractVersion, PluginExecutionOutcome.Succeeded, [control], references, []));
     }
 
     private static Task<PluginExecutionResult> Unavailable(PluginExecutionRequest request, string reason) => Task.FromResult(
@@ -68,9 +91,26 @@ public sealed class SbomDiffCheck : IIsolatedCheck
             [new PluginCheckResult(ControlId, "Inconclusive", reason + " Não foi calculada ausência, adição ou remoção de dependências.", "NotAssessed", "Info")],
             [new PluginEvidenceRef("Comparação indisponível", JsonSerializer.Serialize(new { kind = "sbom-diff-v1", comparisonComplete = false, reason }))], []));
 
-    private static bool TryParse(string json, out List<Dependency> list, out string issue)
+    private static List<List<object>> Chunks(IReadOnlyList<object> entries)
+    {
+        var parts = new List<List<object>>();
+        if (entries.Count == 0) return parts;
+        parts.Add([]);
+        var size = 0;
+        foreach (var entry in entries)
+        {
+            var length = JsonSerializer.Serialize(entry).Length + 1;
+            if (size + length > 13_000 && parts[^1].Count > 0) { parts.Add([]); size = 0; }
+            parts[^1].Add(entry);
+            size += length;
+        }
+        return parts;
+    }
+
+    private static bool TryParse(string json, out List<Dependency> list, out string issue, out string adapters)
     {
         list = [];
+        adapters = "legacy";
         issue = "formato ou cobertura insuficiente para uma comparação completa das declarações.";
         try
         {
@@ -85,6 +125,11 @@ public sealed class SbomDiffCheck : IIsolatedCheck
                 !root.TryGetProperty("parsedManifests", out var parsed) || !parsed.TryGetInt32(out var parsedCount) || parsedCount < 1 ||
                 !root.TryGetProperty("dependencies", out var dependencies) || dependencies.ValueKind != JsonValueKind.Array || dependencies.GetArrayLength() != declared)
                 return false;
+            if (root.TryGetProperty("adapterSet", out var adapterSet))
+            {
+                if (adapterSet.ValueKind != JsonValueKind.String || adapterSet.GetString() is not { Length: > 0 and <= 60 } value) return false;
+                adapters = value;
+            }
             foreach (var item in dependencies.EnumerateArray())
             {
                 if (item.ValueKind != JsonValueKind.Object || item.EnumerateObject().GroupBy(property => property.Name).Any(group => group.Count() != 1)) return false;

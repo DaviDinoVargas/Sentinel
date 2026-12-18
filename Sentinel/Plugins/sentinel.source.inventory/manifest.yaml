@@ -2,7 +2,7 @@ apiVersion: sentinel.dev/v1
 kind: PluginManifest
 metadata:
   id: sentinel.source.inventory
-  version: 1.1.0
+  version: 1.2.0
   name: Inventário de snapshot e dependências declaradas (SRC-INV-01)
 spec:
   type: source-analyzer
@@ -14,8 +14,9 @@ spec:
     sourceRead: true
     artifactWrite: false
   resources:
-    timeoutSeconds: 30
-    memoryMiB: 256
+    timeoutSeconds: 60
+    memoryMiB: 512
+    resultBytes: 8388608
   permissions: [target.source.read]
   execution:
     isolation: container

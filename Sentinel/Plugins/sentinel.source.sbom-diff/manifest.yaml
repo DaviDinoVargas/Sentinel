@@ -2,7 +2,7 @@ apiVersion: sentinel.dev/v1
 kind: PluginManifest
 metadata:
   id: sentinel.source.sbom-diff
-  version: 1.1.0
+  version: 1.2.0
   name: Diferença de dependências entre revisões (SUP-06)
 spec:
   type: dependency-analyzer
@@ -14,8 +14,9 @@ spec:
     sourceRead: true
     artifactWrite: false
   resources:
-    timeoutSeconds: 15
-    memoryMiB: 128
+    timeoutSeconds: 60
+    memoryMiB: 512
+    resultBytes: 8388608
   permissions: [target.source.read]
   execution:
     isolation: container
