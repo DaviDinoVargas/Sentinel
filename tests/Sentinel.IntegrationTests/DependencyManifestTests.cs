@@ -648,4 +648,90 @@ public sealed class DependencyManifestTests
         Assert.Equal(">= 1.2, < 2", Version(result, "concurrent-ruby", "gemspec-runtime"));
         Assert.Equal("*", Version(result, "rake", "gemspec-development"));
     }
+
+    // ---------------- arquivos de lock ----------------
+
+    [Fact]
+    public void Package_lock_v3_agrega_versoes_ignora_raiz_workspace_e_link()
+    {
+        var result = Parse("package-lock.json", """
+            {
+              "name": "svc", "lockfileVersion": 3,
+              "packages": {
+                "": { "name": "svc", "version": "1.0.0" },
+                "node_modules/express": { "version": "4.19.2" },
+                "node_modules/debug": { "version": "4.3.4" },
+                "node_modules/express/node_modules/debug": { "version": "2.6.9" },
+                "node_modules/@types/node": { "version": "20.12.7", "dev": true },
+                "node_modules/jest": { "version": "29.7.0", "dev": true },
+                "node_modules/local-lib": { "resolved": "packages/local-lib", "link": true },
+                "packages/local-lib": { "version": "0.0.1" }
+              }
+            }
+            """);
+        Assert.Empty(result.Issues);
+        Assert.Equal("2.6.9 | 4.3.4", Version(result, "debug", "lock"));
+        Assert.Equal("4.19.2", Version(result, "express", "lock"));
+        Assert.Equal("20.12.7", Version(result, "@types/node", "lock-dev"));
+        Assert.DoesNotContain(result.Dependencies, item => item.Name is "svc" or "local-lib");
+        Assert.All(result.Dependencies, item => Assert.True(ManifestParsers.ValidKind("npm", item.Kind), item.Kind));
+    }
+
+    [Fact]
+    public void Yarn_lock_classico_e_berry_e_pnpm_lock()
+    {
+        var classic = Parse("yarn.lock", "# yarn lockfile v1\n\n\"@babel/core@^7.0.0\", \"@babel/core@^7.24.0\":\n  version \"7.24.4\"\n  resolved \"https://registry.example.invalid/x.tgz\"\n\nlodash@^4.17.21:\n  version \"4.17.21\"\n");
+        Assert.Equal("7.24.4", Version(classic, "@babel/core", "lock"));
+        Assert.Equal("4.17.21", Version(classic, "lodash", "lock"));
+
+        var berry = Parse("yarn.lock", "__metadata:\n  version: 8\n\n\"lodash@npm:^4.17.21\":\n  version: 4.17.21\n  resolution: \"lodash@npm:4.17.21\"\n\n\"svc@workspace:.\":\n  version: 0.0.0-use.local\n");
+        Assert.Equal("4.17.21", Version(berry, "lodash", "lock"));
+        Assert.DoesNotContain(berry.Dependencies, item => item.Name == "svc");
+
+        var pnpm = Parse("pnpm-lock.yaml", """
+            lockfileVersion: '9.0'
+            packages:
+              '@scope/a@1.2.3':
+                resolution: {integrity: sha512-abc}
+              b@2.0.0(react@18.2.0):
+                resolution: {integrity: sha512-def}
+            snapshots:
+              b@2.0.0(react@18.2.0): {}
+            """);
+        Assert.Empty(pnpm.Issues);
+        Assert.Equal("1.2.3", Version(pnpm, "@scope/a", "lock"));
+        Assert.Equal("2.0.0", Version(pnpm, "b", "lock"));
+    }
+
+    [Fact]
+    public void Locks_python_rust_php_nuget_e_ruby()
+    {
+        var pipfile = Parse("Pipfile.lock", """{"_meta":{},"default":{"Flask":{"version":"==2.2.2","hashes":["sha256:x"]},"svc":{"path":".","editable":true}},"develop":{"pytest":{"version":"==8.1.1"}}}""");
+        Assert.Equal("2.2.2", Version(pipfile, "flask", "lock"));
+        Assert.Equal("8.1.1", Version(pipfile, "pytest", "lock-dev"));
+        Assert.DoesNotContain(pipfile.Dependencies, item => item.Name == "svc");
+
+        var poetry = Parse("poetry.lock", "[[package]]\nname = \"Requests\"\nversion = \"2.31.0\"\n\n[package.dependencies]\nidna = \">=2.5\"\n\n[[package]]\nname = \"idna\"\nversion = \"3.7\"\n\n[package.dependencies]\n\n[metadata]\nlock-version = \"2.0\"\n");
+        Assert.Empty(poetry.Issues);
+        Assert.Equal("2.31.0", Version(poetry, "requests", "lock"));
+        Assert.Equal("3.7", Version(poetry, "idna", "lock"));
+
+        var cargo = Parse("Cargo.lock", "version = 3\n\n[[package]]\nname = \"svc\"\nversion = \"0.1.0\"\ndependencies = [\"serde\"]\n\n[[package]]\nname = \"serde\"\nversion = \"1.0.200\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\nchecksum = \"abc\"\n");
+        Assert.Equal("1.0.200", Version(cargo, "serde", "lock"));
+        Assert.DoesNotContain(cargo.Dependencies, item => item.Name == "svc");
+
+        var composer = Parse("composer.lock", """{"packages":[{"name":"laravel/framework","version":"v11.5.0"}],"packages-dev":[{"name":"phpunit/phpunit","version":"11.1.3"}]}""");
+        Assert.Equal("v11.5.0", Version(composer, "laravel/framework", "lock"));
+        Assert.Equal("11.1.3", Version(composer, "phpunit/phpunit", "lock-dev"));
+
+        var nuget = Parse("packages.lock.json", """{"version":1,"dependencies":{"net8.0":{"Serilog":{"type":"Direct","resolved":"3.1.1"},"Core":{"type":"Project"}},"net48":{"serilog":{"type":"Direct","resolved":"2.12.0"}}}}""");
+        Assert.Equal("2.12.0 | 3.1.1", Version(nuget, "Serilog", "lock"));
+        Assert.DoesNotContain(nuget.Dependencies, item => item.Name == "Core");
+
+        var gems = Parse("Gemfile.lock", "GIT\n  remote: https://example.invalid/internal.git\n  revision: abc\n  specs:\n    internal (0.1.0)\n\nPATH\n  remote: .\n  specs:\n    svc (1.0.0)\n\nGEM\n  remote: https://rubygems.org/\n  specs:\n    rack (3.0.10)\n    rails (7.1.3)\n      rack (>= 2.2.4)\n\nPLATFORMS\n  ruby\n");
+        Assert.Equal("3.0.10", Version(gems, "rack", "lock"));
+        Assert.Equal("7.1.3", Version(gems, "rails", "lock"));
+        Assert.Equal("vcs", Version(gems, "internal", "lock"));
+        Assert.DoesNotContain(gems.Dependencies, item => item.Name == "svc");
+    }
 }

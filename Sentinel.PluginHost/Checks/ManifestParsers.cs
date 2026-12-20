@@ -39,6 +39,15 @@ public static partial class ManifestParsers
     {
         var name = Path.GetFileName(relativePath);
         if (name == "package.json") return Npm;
+        if (name is "package-lock.json" or "npm-shrinkwrap.json") return NpmLock;
+        if (name == "yarn.lock") return YarnLock;
+        if (name == "pnpm-lock.yaml") return PnpmLock;
+        if (name == "Pipfile.lock") return PipfileLock;
+        if (name is "poetry.lock" or "uv.lock") return content => TomlPackageLock(content, "PyPI");
+        if (name == "Cargo.lock") return content => TomlPackageLock(content, "crates.io");
+        if (name == "composer.lock") return ComposerLock;
+        if (name == "packages.lock.json") return NuGetLock;
+        if (name is "Gemfile.lock" or "gems.locked") return GemfileLock;
         if (IsMsBuildProject(name)) return MsBuildProject;
         if (name == "Directory.Packages.props") return CentralPackages;
         if (name == "packages.config") return PackagesConfig;
@@ -90,7 +99,7 @@ public static partial class ManifestParsers
     };
 
     // Seções (kind) aceitas por ecossistema; o diff de SBOM usa a mesma regra.
-    public static bool ValidKind(string ecosystem, string kind) => ecosystem switch
+    public static bool ValidKind(string ecosystem, string kind) => IsLockKind(kind) ? Ecosystems.Contains(ecosystem) : ecosystem switch
     {
         "npm" => kind is "dependencies" or "devDependencies" or "peerDependencies" or "optionalDependencies",
         "NuGet" => kind is "PackageReference" or "GlobalPackageReference" or "PackageVersion" or "packages.config",

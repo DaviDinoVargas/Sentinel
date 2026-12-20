@@ -52,8 +52,8 @@ public sealed class SbomDiffCheck : IIsolatedCheck
         var ecosystems = current.Concat(prior).Select(item => item.Ecosystem).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
         var scope = ecosystems.Length == 0 ? "sem declarações" : string.Join(", ", ecosystems);
         var summaryText = added.Length == 0 && removed.Length == 0 && changed.Length == 0
-            ? $"Nenhuma diferença nas declarações completas destas revisões ({scope}). Não comprova igualdade de versões resolvidas ou dependências transitivas."
-            : $"{added.Length} adicionada(s), {removed.Length} removida(s), {changed.Length} com versão declarada alterada em relação à revisão anterior ({scope}). Comparação das declarações, não das versões resolvidas/transitivas.";
+            ? $"Nenhuma diferença nas declarações completas destas revisões ({scope}). Sem arquivo de lock, não comprova igualdade de versões resolvidas ou dependências transitivas."
+            : $"{added.Length} adicionada(s), {removed.Length} removida(s), {changed.Length} com versão alterada em relação à revisão anterior ({scope}). Itens da seção lock são versões resolvidas; os demais, declarações.";
         object Entry(string change, Dependency item) => new { change, ecosystem = item.Ecosystem, name = item.Name, declaredVersion = item.DeclaredVersion, file = item.File, kind = item.Kind };
         var entries = added.Select(item => Entry("added", item)).Concat(removed.Select(item => Entry("removed", item))).Concat(changed).ToList();
         // Resumo com até 40 itens por categoria; a lista inteira segue em partes "sbom-diff-changes-v2" só quando não cabe.
@@ -72,7 +72,7 @@ public sealed class SbomDiffCheck : IIsolatedCheck
             comparisonComplete = true,
             currentTruncated = false,
             priorTruncated = false,
-            limitation = "Compara declarações dos manifestos suportados pelo SRC-INV-01 (mesmo conjunto de adaptadores nas duas revisões), não versões resolvidas/instaladas nem transitivas.",
+            limitation = "Compara as declarações dos manifestos suportados pelo SRC-INV-01 (mesmo conjunto de adaptadores nas duas revisões) e, onde há arquivo de lock versionado, as versões resolvidas (seção lock/lock-dev, inclusive transitivas). Sem lock, versões instaladas e transitivas não são comparadas.",
         });
         var take = 40;
         var evidence = Summary(take);
