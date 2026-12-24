@@ -41,23 +41,28 @@ public static partial class LogStatementScanner
         _ => null,
     };
 
-    public static IEnumerable<LogCall> Find(string content, Language language)
+    public static IEnumerable<LogCall> Find(string content, Language language) => FindCalls(content, language, (receiver, method) =>
+        receiver.Length == 0 ? method == "error_log" && language == Language.Php : Methods.Contains(method.ToLowerInvariant()) && IsLogger(receiver));
+
+    // Chamadas "receptor.método(...)" (ou função livre, receptor vazio) aceitas pelo filtro, com a linha e o texto dos argumentos.
+    public static IEnumerable<LogCall> FindCalls(string content, Language language, Func<string, string, bool> accept)
     {
         var code = StripComments(content, language);
         var line = 1; var counted = 0;
         foreach (System.Text.RegularExpressions.Match match in CallStart().Matches(code))
         {
             for (; counted < match.Index; counted++) if (code[counted] == '\n') line++;
-            var receiver = match.Groups["receiver"].Value;
-            var method = match.Groups["method"].Value;
-            var isErrorLog = receiver.Length == 0 && method == "error_log" && language == Language.Php;
-            if (!isErrorLog && (receiver.Length == 0 || !Methods.Contains(method.ToLowerInvariant()) || !IsLogger(receiver))) continue;
+            if (!accept(match.Groups["receiver"].Value, match.Groups["method"].Value)) continue;
             var open = match.Index + match.Length - 1;
             var close = Closing(code, open);
             if (close < 0) continue;
-            yield return new(line, receiver, method, code[(open + 1)..close]);
+            yield return new(line, match.Groups["receiver"].Value, match.Groups["method"].Value, code[(open + 1)..close]);
         }
     }
+
+    // Último segmento do receptor (canal em "this._channel", "$this->channel", "Rails.logger").
+    public static string LastSegment(string receiver) =>
+        receiver.Split(['.', ':', '-', '>'], StringSplitOptions.RemoveEmptyEntries).LastOrDefault()?.Replace("()", "", StringComparison.Ordinal).TrimStart('$', '_') ?? "";
 
     private static bool IsLogger(string receiver)
     {
@@ -66,6 +71,8 @@ public static partial class LogStatementScanner
         if (last is "console" or "Console" or "Debug" or "Trace") return true;
         return PersonalDataNames.Words(last).Any(LoggerWords.Contains);
     }
+
+    public static int ClosingParen(string code, int open) => Closing(code, open);
 
     // Parêntese de fechamento correspondente, ignorando parênteses dentro de strings. -1 se passar de 4000 caracteres.
     private static int Closing(string code, int open)

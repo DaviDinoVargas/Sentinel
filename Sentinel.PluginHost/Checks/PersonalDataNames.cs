@@ -50,6 +50,8 @@ public static partial class PersonalDataNames
         "encrypt", "decrypt", "redact", "send", "sent", "change", "update", "generate", "invalid", "missing", "empty", "no", "without", "with",
         "num", "number", "count", "max", "min", "on", "handle", "parse", "format", "normalize", "sanitize", "obfuscate", "anonymize", "pseudonymize", "forgot", "rotate",
         "revoke", "issue", "create", "delete", "remove", "set", "store", "save", "load", "read", "fetch", "find", "lookup", "by",
+        // "cancellationToken", "nextToken", "pageToken": controle de fluxo/paginação, não credencial.
+        "cancellation", "page", "pagination", "next", "continuation", "sync", "resume", "lexer", "parser", "syntax",
     };
 
     // Exceções de termo curto/ambíguo: só valem com palavra vizinha específica.

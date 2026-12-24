@@ -1,0 +1,22 @@
+apiVersion: sentinel.dev/v1
+kind: PluginManifest
+metadata:
+  id: sentinel.source.messaging
+  version: 1.0.0
+  name: Mensageria declarada no código (MQ-01, MQ-02, MQ-04, MQ-05)
+spec:
+  type: messaging-analyzer
+  contractVersion: "1.0"
+  mode: passive
+  controls: [MQ-01, MQ-02, MQ-04, MQ-05]
+  capabilities:
+    network: "false"
+    sourceRead: true
+    artifactWrite: false
+  resources:
+    timeoutSeconds: 180
+    memoryMiB: 512
+  permissions: [target.source.read]
+  execution:
+    isolation: container
+  riskClass: low

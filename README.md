@@ -1,5 +1,16 @@
 # Sentinel
 
+## Mensageria declarada no codigo — V64
+
+Novo plugin `sentinel.source.messaging` (passivo, sem rede, so leitura do snapshot) abre o grupo N do catalogo sem conectar a nenhum broker:
+
+- **MQ-01 — topologia e dead-letter.** Le filas, exchanges, bindings e politicas do `definitions.json` do RabbitMQ, de `rabbitmqctl set_policy`, Terraform, manifestos do operador Kubernetes e das declaracoes em codigo (RabbitMQ.Client, pika, amqplib, Spring AMQP/cliente Java, amqp091-go, Bunny, php-amqplib) e aponta filas duraveis sem dead-letter.
+- **MQ-02 — segredo publicado.** Aponta publicacoes que carregam valor com nome de credencial ou dado financeiro.
+- **MQ-04 — credencial padrao e transporte.** Usuario `guest` no broker ou na configuracao, `guest` liberado para conexoes remotas, usuario de servico com permissao total, `amqp://` sem TLS para host externo e Kafka em `PLAINTEXT`.
+- **MQ-05 — poison message.** Aponta `nack`/`reject` que devolvem a mensagem para a fila sem limite de tentativas, respeitando o padrao de cada biblioteca.
+
+Idempotencia (MQ-03) e monitoramento de profundidade/idade (MQ-06) exigem broker real e ficam para o modo dinamico. Validacao: build Release sem avisos ou erros; os testes novos (`MessagingStaticTests`) foram compilados e nao executados nesta rodada.
+
 ## Dado sensivel em repouso — V63
 
 O plugin `sentinel.source.privacy` (1.1.0) passa a cobrir tambem o **PRIV-05**: le as declaracoes de tabelas e modelos do codigo (SQL, Prisma, Django, SQLAlchemy, Rails, Laravel, TypeORM, Mongoose, Sequelize, JPA/Hibernate e EF Core) e aponta colunas com dado sensivel guardadas sem sinal de cifra.

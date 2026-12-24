@@ -48,6 +48,7 @@ public static class Program
         ["sentinel.lab.api-anonymous-access"] = () => new ApiAnonymousAccessCheck(),
         ["sentinel.source.api-auth-declared"] = () => new ApiAuthDeclaredCheck(),
         ["sentinel.source.privacy"] = () => new PrivacyCheck(),
+        ["sentinel.source.messaging"] = () => new MessagingCheck(),
         ["sentinel.lab.object-level-authz"] = () => new ObjectLevelAuthzCheck(),
         ["sentinel.lab.function-level-authz"] = () => new FunctionLevelAuthzCheck(),
         ["sentinel.dast.zap-baseline"] = () => new ZapBaselineCheck(),
