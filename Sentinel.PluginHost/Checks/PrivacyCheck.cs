@@ -12,6 +12,12 @@ namespace Sentinel.PluginHost.Checks;
 //   não o prova; valor dentro de função de mascaramento/hash não conta. Sem achado, o estado é Informational
 //   (heurística por nome não prova ausência). Testes, exemplos e dependências vendorizadas ficam de fora.
 //
+// PRIV-05 — dado sensível persistido sem proteção aparente. Lê declarações de colunas (DataModelScanner: SQL, Prisma,
+//   Django, SQLAlchemy, Rails, Laravel, TypeORM, Mongoose, Sequelize, JPA, EF Core) e classifica pelo nome. Categoria
+//   especial sem indicador de cifra (declaração, nome ou configuração do modelo) é Failed/Inferred Medium; senha sem
+//   hash aparente e sem nenhuma biblioteca de hash de senha no código, Medium; token/segredo sem hash nem cifra, Low.
+//   Nunca aprova: a origem da chave não é verificável no código — o Informational traz o mapa em repouso.
+//
 // PRIV-06 — dados pessoais e segredos declarados nos contratos OpenAPI. Informational com o mapa de categorias por
 //   operação (o que a API coleta), e Failed (Confirmed-by-inspection) quando o contrato manda dado pessoal ou segredo
 //   em query string ou caminho, que servidores, proxies, CDNs e históricos de navegador gravam em claro. Links de uso
@@ -31,7 +37,9 @@ public sealed partial class PrivacyCheck : IIsolatedCheck
             return PluginExecutionResult.Failed(request.ContractVersion, "Snapshot somente leitura indisponível.");
         var checks = new List<PluginCheckResult>();
         var evidence = new List<PluginEvidenceRef>();
-        await LogsAsync(request.SourceRoot, checks, evidence, ct);
+        var scan = await ScanSourceAsync(request.SourceRoot, ct);
+        Logs(scan, checks, evidence);
+        AtRest(scan, checks, evidence);
         await ContractsAsync(request.SourceRoot, checks, evidence, ct);
         var outcome = checks.All(check => check.State == "Inconclusive")
             ? PluginExecutionOutcome.Inconclusive : PluginExecutionOutcome.Succeeded;
@@ -74,28 +82,58 @@ public sealed partial class PrivacyCheck : IIsolatedCheck
         return NonProductionPath().IsMatch(normalized);
     }
 
-    private static async Task LogsAsync(string root, List<PluginCheckResult> checks, List<PluginEvidenceRef> evidence, CancellationToken ct)
+    // Uma leitura por arquivo serve PRIV-04 (chamadas de log) e PRIV-05 (declarações de colunas, cifra configurada no
+    // modelo, uso de hash de senha). EF Core pede segunda passada: as entidades vêm de DbSet<T> em qualquer arquivo.
+    private sealed record SourceScan(int Candidates, int Production, int Scanned, int NotScanned, int CodeFiles, List<LogFinding> LogFindings,
+        List<DataModelScanner.Column> Columns, HashSet<string> EncryptedNames, SortedSet<string> HashIndicators);
+
+    private static readonly HashSet<string> ManifestNames = new(StringComparer.OrdinalIgnoreCase)
+        { "Gemfile", "package.json", "requirements.txt", "pyproject.toml", "Pipfile", "composer.json", "pom.xml", "build.gradle", "build.gradle.kts", "go.mod" };
+
+    private static async Task<SourceScan> ScanSourceAsync(string root, CancellationToken ct)
     {
         var files = Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories)
             .Select(file => (Full: file, Relative: Path.GetRelativePath(root, file).Replace('\\', '/')))
-            .Where(file => LogStatementScanner.LanguageOf(file.Relative) is not null && !SourceOpenApiCheck.InSkippedDirectory(file.Relative))
+            .Where(file => (LogStatementScanner.LanguageOf(file.Relative) is not null || DataModelScanner.IsCandidate(file.Relative)
+                    || ManifestNames.Contains(Path.GetFileName(file.Relative)) || file.Relative.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase))
+                && !SourceOpenApiCheck.InSkippedDirectory(file.Relative))
             .OrderBy(file => file.Relative, StringComparer.Ordinal).ToArray();
         var production = files.Where(file => !IsNonProductionPath(file.Relative)).ToArray();
-        var findings = new List<LogFinding>();
-        var scanned = 0; var skippedLarge = 0;
+        var scan = new SourceScan(files.Length, production.Length, 0, 0, 0, [], [], new(StringComparer.Ordinal), new(StringComparer.Ordinal));
+        var entities = new HashSet<string>(StringComparer.Ordinal);
+        var csharp = new List<(string Full, string Relative)>();
+        int scanned = 0, skipped = 0, code = 0;
         foreach (var file in production.Take(MaximumFiles))
         {
             ct.ThrowIfCancellationRequested();
-            if (new FileInfo(file.Full).Length > SourceArchivePolicy.MaximumFileBytes) { skippedLarge++; continue; }
-            findings.AddRange(ScanLogs(file.Relative, await File.ReadAllTextAsync(file.Full, ct)));
+            if (new FileInfo(file.Full).Length > SourceArchivePolicy.MaximumFileBytes) { skipped++; continue; }
+            var content = await File.ReadAllTextAsync(file.Full, ct);
             scanned++;
+            if (LogStatementScanner.LanguageOf(file.Relative) is not null) { code++; scan.LogFindings.AddRange(ScanLogs(file.Relative, content)); }
+            scan.Columns.AddRange(DataModelScanner.Scan(file.Relative, content));
+            DataModelScanner.CollectEncryptedNames(content, scan.EncryptedNames);
+            DataModelScanner.CollectPasswordHashing(content, scan.HashIndicators);
+            DataModelScanner.CollectEntityNames(file.Relative, content, entities);
+            if (file.Relative.EndsWith(".cs", StringComparison.OrdinalIgnoreCase)) csharp.Add(file);
         }
-        var notScanned = Math.Max(0, production.Length - MaximumFiles) + skippedLarge;
-        if (production.Length == 0)
+        if (entities.Count > 0)
+            foreach (var file in csharp)
+            {
+                ct.ThrowIfCancellationRequested();
+                scan.Columns.AddRange(DataModelScanner.EfCore(file.Relative, await File.ReadAllTextAsync(file.Full, ct), entities));
+            }
+        return scan with { Scanned = scanned, NotScanned = Math.Max(0, production.Length - MaximumFiles) + skipped, CodeFiles = code };
+    }
+
+    private static void Logs(SourceScan scan, List<PluginCheckResult> checks, List<PluginEvidenceRef> evidence)
+    {
+        var findings = scan.LogFindings;
+        var scanned = scan.CodeFiles; var notScanned = scan.NotScanned;
+        if (scan.CodeFiles == 0)
         {
             var none = "Nenhum arquivo de código de produção nas linguagens suportadas; registro de dados pessoais em log não avaliado.";
             checks.Add(new("PRIV-04", "Inconclusive", none, "NotAssessed", "Info"));
-            evidence.Add(new(none, JsonSerializer.Serialize(new { kind = "privacy-log-findings-v1", scannedFiles = 0, excludedNonProduction = files.Length }, Json)));
+            evidence.Add(new(none, JsonSerializer.Serialize(new { kind = "privacy-log-findings-v1", scannedFiles = 0, excludedNonProduction = scan.Candidates - scan.Production }, Json)));
             return;
         }
         var ordered = findings.OrderByDescending(item => item.Special).ThenBy(item => item.File, StringComparer.Ordinal).ThenBy(item => item.Line).ToList();
@@ -121,7 +159,7 @@ public sealed partial class PrivacyCheck : IIsolatedCheck
         var take = 200;
         string Describe() => JsonSerializer.Serialize(new
         {
-            kind = "privacy-log-findings-v1", scannedFiles = scanned, notScannedFiles = notScanned, excludedNonProduction = files.Length - production.Length,
+            kind = "privacy-log-findings-v1", scannedFiles = scanned, notScannedFiles = notScanned, excludedNonProduction = scan.Candidates - scan.Production,
             findingCount = ordered.Count, groups = grouped.Count, reportedAsResults = Math.Min(grouped.Count, MaximumResults),
             byCategory = ordered.SelectMany(item => item.Categories).GroupBy(category => category).OrderBy(group => group.Key, StringComparer.Ordinal).ToDictionary(group => group.Key, group => group.Count()),
             findings = ordered.Take(take), truncated = ordered.Count > take || notScanned > 0,
@@ -138,6 +176,101 @@ public sealed partial class PrivacyCheck : IIsolatedCheck
     }
 
     private static string Clip(string text, int maximum) => text.Length <= maximum ? text : text[..maximum];
+
+    // ---------------- PRIV-05 ----------------
+
+    // Protection: encrypted | hashed | hash-library | binary | none. Kind: password | credential | sensitive | personal.
+    public sealed record AtRestItem(string Table, string Column, string File, int Line, string Framework, string Type, string Category, string Kind, string Protection);
+
+    private static readonly HashSet<string> ProtectionWords = new(StringComparer.Ordinal)
+        { "hash", "hashed", "digest", "bcrypt", "encrypted", "enc", "crypted", "cipher", "ciphertext", "sealed" };
+    private static readonly HashSet<string> HashWords = new(StringComparer.Ordinal) { "hash", "hashed", "digest", "bcrypt" };
+    private static readonly HashSet<string> PasswordWords = new(StringComparer.Ordinal) { "password", "passwd", "pwd", "senha", "passphrase" };
+
+    public static IReadOnlyList<AtRestItem> ClassifyColumns(IEnumerable<DataModelScanner.Column> columns, IReadOnlySet<string> encryptedNames, IReadOnlyCollection<string> hashIndicators)
+    {
+        var items = new List<AtRestItem>();
+        // A mesma coluna aparece em várias migrações e no schema consolidado: um item por tabela + coluna, e
+        // qualquer declaração cifrada vale para o conjunto.
+        foreach (var group in columns.GroupBy(column => (Table: column.Table.ToLowerInvariant(), Name: DataModelScanner.Normalize(column.Name))))
+        {
+            var first = group.OrderBy(column => column.File, StringComparer.Ordinal).ThenBy(column => column.Line).First();
+            var words = PersonalDataNames.Words(first.Name);
+            if (words.Contains("session") || words.Contains("cookie")) continue; // chave de sessão é a própria chave de busca do armazenamento
+            var byName = words.Any(ProtectionWords.Contains) ? (words.Any(HashWords.Contains) ? "hashed" : "encrypted") : null;
+            var remainder = string.Join("_", words.Where(word => !ProtectionWords.Contains(word)));
+            if (remainder.Length == 0 || PersonalDataNames.Classify(remainder) is not { } classification) continue;
+            var declared = group.Any(column => column.Protection == "encrypted") ? "encrypted" : group.Any(column => column.Protection == "binary") ? "binary" : null;
+            var password = classification.Category == "credential" && words.Any(PasswordWords.Contains);
+            var protection = byName ?? (encryptedNames.Contains(group.Key.Name) ? "encrypted" : declared);
+            if (protection is null && IsFrameworkHashedToken(group.Key.Table, group.Key.Name)) protection = "hashed";
+            if (protection is null or "binary" && password && hashIndicators.Count > 0) protection = "hash-library";
+            var kind = password ? "password" : classification.Category == "credential" ? "credential" : classification.Special ? "sensitive" : "personal";
+            items.Add(new(first.Table, first.Name, first.File, first.Line, first.Framework, first.Type, classification.Category, kind, protection ?? "none"));
+        }
+        return items.OrderBy(item => item.Table, StringComparer.Ordinal).ThenBy(item => item.Column, StringComparer.Ordinal).ToList();
+    }
+
+    // Tokens que o próprio framework grava como hash: redefinição de senha do Laravel e do Devise.
+    private static bool IsFrameworkHashedToken(string table, string normalizedName) =>
+        normalizedName == "token" && table is "password_reset_tokens" or "password_resets" || normalizedName == "resetpasswordtoken";
+
+    public static (string Severity, string Reason)? AtRestFailure(AtRestItem item, bool anyHashing) => (item.Kind, item.Protection) switch
+    {
+        ("sensitive", "none") => ("Medium", "sem indicador de cifra na declaração nem na configuração do modelo"),
+        ("sensitive", "binary") => ("Low", "em coluna binária sem indicador de cifra; pode guardar texto cifrado — confirme"),
+        ("password", "none" or "binary") => ("Medium", anyHashing ? "sem indicador de hash" : "e nenhum uso de biblioteca de hash de senha foi encontrado no código"),
+        ("credential", "none" or "binary") => ("Low", "sem hash (para tokens de busca) nem cifra (para segredos usados em claro, como semente TOTP) aparente"),
+        _ => null,
+    };
+
+    private static void AtRest(SourceScan scan, List<PluginCheckResult> checks, List<PluginEvidenceRef> evidence)
+    {
+        if (scan.Columns.Count == 0)
+        {
+            var none = "Nenhuma declaração de tabela ou modelo persistido reconhecida (SQL, Prisma, Django, SQLAlchemy, Rails, Laravel, TypeORM, Mongoose, Sequelize, JPA, EF Core); dado sensível em repouso não avaliado.";
+            checks.Add(new("PRIV-05", "Inconclusive", none, "NotAssessed", "Info"));
+            evidence.Add(new(none, JsonSerializer.Serialize(new { kind = "privacy-at-rest-v1", columns = 0, scannedFiles = scan.Scanned }, Json)));
+            return;
+        }
+        var items = ClassifyColumns(scan.Columns, scan.EncryptedNames, scan.HashIndicators);
+        var failures = items.Select(item => (Item: item, Failure: AtRestFailure(item, scan.HashIndicators.Count > 0))).Where(pair => pair.Failure is not null)
+            .OrderBy(pair => pair.Failure!.Value.Severity == "Medium" ? 0 : 1).ThenBy(pair => pair.Item.Table, StringComparer.Ordinal).ThenBy(pair => pair.Item.Column, StringComparer.Ordinal).ToList();
+        foreach (var (item, failure) in failures.Take(MaximumResults))
+        {
+            var what = item.Kind switch { "password" => "senha", "credential" => "token/segredo", _ => $"dado {item.Category}" };
+            checks.Add(new("PRIV-05", "Failed",
+                $"{item.Table}.{item.Column} ({what}, {item.Framework}, {item.File}:{item.Line}) é persistido {failure!.Value.Reason}. Inferido pelo nome da coluna; cifre no nível do campo com chave fora do banco (KMS/cofre) ou guarde só hash, conforme o uso.",
+                "Inferred", failure.Value.Severity, Clip(item.File, 768), Clip($"AT-REST:{item.Table}.{item.Column}", 128)));
+        }
+        if (failures.Count > MaximumResults)
+            checks.Add(new("PRIV-05", "Failed", $"Mais {failures.Count - MaximumResults} coluna(s) sensível(is) sem proteção aparente; lista na evidência.", "Inferred", "Low"));
+        var protectedCount = items.Count(item => item.Protection is "encrypted" or "hashed" or "hash-library");
+        var special = items.Count(item => item.Kind != "personal");
+        var frameworks = scan.Columns.Select(column => column.Framework).Distinct().Order(StringComparer.Ordinal).ToArray();
+        checks.Add(new("PRIV-05", "Informational",
+            $"Modelos de dados ({string.Join(", ", frameworks)}): {scan.Columns.Count} declaração(ões) de coluna; {items.Count} coluna(s) com dado pessoal ou segredo, {special} sensível(is) ou credencial, {protectedCount} com indicador de cifra ou hash, {failures.Count} sem proteção aparente. A origem da chave de cifra não é verificada; cifra de disco/TDE não aparece no código e não atende chave fora do banco.",
+            "Inferred", "Info"));
+        var take = 200;
+        string Describe() => JsonSerializer.Serialize(new
+        {
+            kind = "privacy-at-rest-v1", scannedFiles = scan.Scanned, notScannedFiles = scan.NotScanned, declarations = scan.Columns.Count,
+            frameworks = scan.Columns.GroupBy(column => column.Framework).OrderBy(group => group.Key, StringComparer.Ordinal).ToDictionary(group => group.Key, group => group.Count()),
+            personalColumns = items.Count, sensitiveOrCredential = special, protectedColumns = protectedCount, unprotected = failures.Count,
+            byCategory = items.GroupBy(item => item.Category).OrderBy(group => group.Key, StringComparer.Ordinal).ToDictionary(group => group.Key, group => group.Count()),
+            passwordHashing = scan.HashIndicators.Take(20), encryptedByConfiguration = scan.EncryptedNames.Count,
+            items = items.OrderBy(item => item.Kind == "personal" ? 1 : 0).Take(take), truncated = items.Count > take || scan.NotScanned > 0,
+            limitations = new[]
+            {
+                "Classificação pelo nome da coluna, nunca pelo conteúdo; cifra só é reconhecida quando aparece na declaração, no nome (encrypted_/_hash/_digest) ou na configuração do modelo (encrypts, cast encrypted, IsEncrypted, listas de campos cifrados).",
+                "Senha é considerada protegida quando o código usa biblioteca/mecanismo de hash de senha (bcrypt, argon2, scrypt, PBKDF2, PasswordHasher, Hash::make...), sem provar que essa coluna recebe o hash.",
+                "A origem da chave (fora do banco, KMS/cofre) não é verificada; cifra de disco/TDE não é visível no código. Migrações que removem ou renomeiam colunas não são aplicadas.",
+            },
+        }, Json);
+        var details = Describe();
+        while (details.Length > 14_000 && take > 0) { take = take > 20 ? take / 2 : take - 5; if (take < 0) take = 0; details = Describe(); }
+        evidence.Add(new($"PRIV-05: {items.Count} coluna(s) com dado pessoal ou segredo; {failures.Count} sensível(is) sem proteção aparente.", details));
+    }
 
     // ---------------- PRIV-06 ----------------
 

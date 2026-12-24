@@ -1,5 +1,15 @@
 # Sentinel
 
+## Dado sensivel em repouso — V63
+
+O plugin `sentinel.source.privacy` (1.1.0) passa a cobrir tambem o **PRIV-05**: le as declaracoes de tabelas e modelos do codigo (SQL, Prisma, Django, SQLAlchemy, Rails, Laravel, TypeORM, Mongoose, Sequelize, JPA/Hibernate e EF Core) e aponta colunas com dado sensivel guardadas sem sinal de cifra.
+
+- **O que reprova:** documento, dado financeiro, saude, biometria ou atributo sensivel sem indicador de cifra; senha sem hash quando o codigo nao usa nenhuma biblioteca de hash de senha; token ou segredo sem hash nem cifra.
+- **O que conta como protecao:** cifra na propria declaracao, no nome da coluna (`encrypted_`, `_hash`, `_digest`) ou na configuracao do modelo (por exemplo `encrypts` do Rails, cast `encrypted` do Laravel, `IsEncrypted` do EF Core). Coluna binaria fica como alerta baixo, porque pode conter texto cifrado.
+- **Nunca aprova:** o codigo nao mostra onde fica a chave, e cifra de disco nao atende "chave fora do banco"; o resultado sempre traz o mapa de dados pessoais em repouso para conferencia.
+
+Validacao: build Release sem avisos ou erros; os testes novos (`DataAtRestTests`) foram compilados e nao executados nesta rodada.
+
 ## Privacidade por analise estatica — V62
 
 Novo plugin `sentinel.source.privacy` (passivo, sem rede, so leitura do snapshot) abre o grupo J do catalogo:
