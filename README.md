@@ -1,5 +1,15 @@
 # Sentinel
 
+## Privacidade por analise estatica — V62
+
+Novo plugin `sentinel.source.privacy` (passivo, sem rede, so leitura do snapshot) abre o grupo J do catalogo:
+
+- **PRIV-04 — dado pessoal ou segredo em log.** Encontra chamadas de log em C#, JavaScript/TypeScript, Python, Java/Scala/Groovy, Kotlin, Go, Ruby e PHP e classifica, pelo nome, os valores que cada chamada registra (variaveis, propriedades e interpolacoes; o texto fixo da mensagem nao conta). Valor passado por funcao de mascaramento ou hash nao conta. O achado sai com confianca inferida: o nome sugere o dado, nao o prova. Codigo de teste, exemplos e dependencias vendorizadas ficam fora.
+- **PRIV-06 — dados pessoais nos contratos de API.** Mapeia, por operacao do OpenAPI, as categorias de dado pessoal e segredo que a API recebe (contato, documento, financeiro, saude, biometria, credencial...) e reprova dado pessoal ou segredo em query string ou caminho, que ficam gravados em logs de servidor, proxy e CDN e no historico do navegador.
+- **Sem valores.** A evidencia traz arquivo, linha, categoria e nomes de identificadores ou campos, nunca conteudo. O mapa nao e avaliacao de conformidade com LGPD/GDPR: base legal, consentimento e retencao dependem do processo.
+
+Validacao: build Release sem avisos ou erros; os testes novos (`PrivacyCheckTests`) foram compilados e nao executados nesta rodada.
+
 ## Inventario de dependencias em escala — V61
 
 Fecha a lacuna que o benchmark VAmPI deixou na cadeia de suprimentos (`requirements.txt` sem adaptador) e tira o inventario do recorte de 100 declaracoes, para que portfolios grandes e monorepos possam ser inventariados e comparados entre revisoes.

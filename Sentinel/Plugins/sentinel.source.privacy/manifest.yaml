@@ -1,0 +1,22 @@
+apiVersion: sentinel.dev/v1
+kind: PluginManifest
+metadata:
+  id: sentinel.source.privacy
+  version: 1.0.0
+  name: Dados pessoais em logs e contratos (PRIV-04, PRIV-06)
+spec:
+  type: source-analyzer
+  contractVersion: "1.0"
+  mode: passive
+  controls: [PRIV-04, PRIV-06]
+  capabilities:
+    network: "false"
+    sourceRead: true
+    artifactWrite: false
+  resources:
+    timeoutSeconds: 120
+    memoryMiB: 512
+  permissions: [target.source.read]
+  execution:
+    isolation: container
+  riskClass: low

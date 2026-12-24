@@ -1,4 +1,4 @@
-using System.Text.Json;
+﻿using System.Text.Json;
 using System.Text.RegularExpressions;
 using Sentinel.Contracts;
 
@@ -44,6 +44,9 @@ public sealed class SourceOpenApiCheck : IIsolatedCheck
         @"(?m)^(?:openapi|swagger)\s*:\s*['""]?[23]\.\d|\A\s*\{[\s\S]{0,4000}?""(?:openapi|swagger)""\s*:\s*""[23]\.\d",
         RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(200));
     public const int SniffBytes = 4096;
+    // Diretório de dependências, ambiente virtual, saída de build ou controle de versão em algum nível do caminho.
+    public static bool InSkippedDirectory(string relativePath) =>
+        relativePath.Replace('\\', '/').Split('/', StringSplitOptions.RemoveEmptyEntries).SkipLast(1).Any(SkippedDirectories.Contains);
 
     public static bool LooksLikeContract(string head)
     {
